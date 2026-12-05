@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.1"
 
 MP4_CONTAINER_EXTS = {".mp4", ".mov", ".m4v"}
 QT_EPOCH_OFFSET = 2082844800  # Seconds between 1904-01-01 and 1970-01-01
