@@ -1,0 +1,13 @@
+# Shrink 個人資料與本機設定（不納入版控，保護隱私）
+shrink_config.json
+metadata.json
+*.json.tmp
+*.jpg.tmp
+.shrink_covers/
+
+# 作業系統與 Python 暫存檔
+.DS_Store
+._*
+Thumbs.db
+__pycache__/
+*.py[cod]
