@@ -728,20 +728,85 @@
   body[data-density="comfortable"] .card-desc { -webkit-line-clamp: 3; }
 
   .card-edit-btn {
-    flex-shrink: 0;
-    width: 28px;
-    height: 28px;
-    border: 2px solid transparent;
-    background: transparent;
-    color: var(--text-muted);
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 6;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(18, 22, 34, 0.8);
+    color: #F6EFE6;
+    font-size: 11px;
+    font-weight: 600;
     cursor: pointer;
-    display: grid;
-    place-items: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     opacity: 0;
+    transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
   }
 
   .card:hover .card-edit-btn, .view-list .card-edit-btn { opacity: 1; }
-  .card-edit-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text); }
+  .card-edit-btn:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* ── Clean Minimal Card & Modal Style (Screenshot-inspired) ── */
+  body[data-card-style="clean"] .card {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    overflow: visible;
+  }
+  body[data-card-style="clean"] .card:hover {
+    transform: translateY(-2px);
+    box-shadow: none;
+  }
+  body[data-card-style="clean"] .thumb-wrap {
+    border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+    border-radius: 8px;
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+  body[data-card-style="clean"] .card:hover .thumb-wrap {
+    border-color: var(--accent);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  }
+  body[data-card-style="clean"] .duration-badge {
+    border-radius: 4px;
+    border: none;
+    background: rgba(14, 17, 26, 0.82);
+  }
+  body[data-card-style="clean"] .card-edit-btn {
+    border-radius: 4px;
+  }
+  body[data-card-style="clean"] .card-body {
+    padding: 8px 2px 2px;
+    gap: 3px;
+  }
+  body[data-card-style="clean"] .view-list .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  body[data-card-style="clean"] .view-list .thumb-wrap {
+    border: none;
+    border-radius: 0;
+  }
+  body[data-card-style="clean"] .view-list .card-body {
+    padding: 12px 16px;
+  }
+  body[data-card-style="clean"] .modal {
+    border-width: 1px;
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+  body[data-card-style="clean"] .close-btn,
+  body[data-card-style="clean"] .capture-btn,
+  body[data-card-style="clean"] .primary-btn,
+  body[data-card-style="clean"] .speed-btn {
+    border-radius: 6px;
+    box-shadow: none;
+  }
 
   .card-meta {
     font-family: var(--font-mono);
@@ -885,28 +950,51 @@
   }
   .ws-remove-btn:hover { border-color: var(--border-strong); background: var(--surface); color: var(--text); }
 
-  /* ── Player & Editor Modal ── */
+  /* ── Player & Editor Modal (Compact Theater-First) ── */
   .modal {
-    width: min(1220px, 100%);
-    max-height: calc(100vh - 40px);
+    width: min(920px, 100%);
+    max-height: calc(100vh - 32px);
     background: var(--surface-elevated);
     border: 2px solid var(--border-strong);
-    box-shadow: 7px 7px 0 var(--pixel-shadow-strong);
+    box-shadow: 6px 6px 0 var(--pixel-shadow-strong);
     overflow: hidden;
     display: grid;
+    grid-template-columns: 1fr;
+    transition: width 0.16s ease;
+  }
+
+  .modal.editing {
+    width: min(1220px, 100%);
     grid-template-columns: minmax(0, 1.55fr) minmax(320px, 0.95fr);
   }
 
   @media (max-width: 920px) {
-    .modal { grid-template-columns: 1fr; overflow-y: auto; }
+    .modal.editing { grid-template-columns: 1fr; overflow-y: auto; }
   }
 
   .player-pane {
-    background: #0D1018;
+    background: var(--surface-elevated);
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
     min-width: 0;
+  }
+
+  .player-top {
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .player-title {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .player-stage {
@@ -916,61 +1004,106 @@
     justify-content: center;
     background: #000;
     min-height: 280px;
-    max-height: 68vh;
+    max-height: 70vh;
+    margin: 10px 12px 0;
   }
 
-  .player-stage video { width: 100%; height: 100%; max-height: 68vh; outline: none; background: #000; }
+  .player-stage video { width: 100%; height: 100%; max-height: 70vh; outline: none; background: #000; }
 
   .player-bar {
-    padding: 11px 15px;
-    background: #141824;
-    color: #EAE2D6;
+    padding: 10px 12px 12px;
+    background: var(--surface-elevated);
+    color: var(--text);
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .player-info-col {
+    flex: 1;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .player-meta-line {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
-    border-top: 2px solid #2A3147;
+  }
+
+  .player-desc-preview {
+    font-size: 13px;
+    color: var(--text-muted);
+    line-height: 1.48;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .player-tags-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .player-actions-col {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
   }
 
   .speed-group { display: flex; align-items: center; gap: 4px; }
 
   .speed-btn {
-    border: 2px solid #3B435E;
-    background: transparent;
-    color: #CFCBC3;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 700;
-    padding: 3px 8px;
+    padding: 3px 7px;
     cursor: pointer;
   }
 
-  .speed-btn.active { background: var(--accent); border-color: #fff; color: #fff; }
+  .speed-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   .capture-btn {
-    border: 2px solid #596385;
-    background: #232A3E;
-    color: #F4ECE2;
+    height: 34px;
+    border: 2px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
     font-size: 12.5px;
     font-weight: 600;
-    padding: 5px 11px;
+    padding: 0 11px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
   }
-  .capture-btn:hover { border-color: var(--accent); background: #2D354F; }
+  .capture-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
 
   .editor-pane {
-    padding: 18px 20px;
-    display: flex;
+    padding: 16px 18px;
+    display: none;
     flex-direction: column;
-    gap: 13px;
+    gap: 12px;
     overflow-y: auto;
-    max-height: calc(100vh - 40px);
+    max-height: calc(100vh - 32px);
     border-left: 2px solid var(--border);
   }
+
+  .modal.editing .editor-pane { display: flex; }
 
   .editor-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .editor-heading { font-size: 15px; font-weight: 700; }
@@ -1520,34 +1653,46 @@
 
 <!-- Theater Player & Metadata Editor Modal -->
 <div class="modal-backdrop" id="playerModal" aria-hidden="true">
-  <div class="modal" role="dialog" aria-modal="true">
+  <div class="modal" id="playerModalBox" role="dialog" aria-modal="true">
     <div class="player-pane">
+      <div class="player-top">
+        <div class="player-title" id="playerTitle"></div>
+        <button class="close-btn" id="btnClosePlayerTop" title="關閉 (Esc)">X</button>
+      </div>
       <div class="player-stage">
         <video id="mainPlayer" controls playsinline preload="metadata"></video>
       </div>
       <div class="player-bar">
-        <div class="speed-group" id="speedGroup">
-          <button class="speed-btn active" data-speed="1">1x</button>
-          <button class="speed-btn" data-speed="1.25">1.25x</button>
-          <button class="speed-btn" data-speed="1.5">1.5x</button>
-          <button class="speed-btn" data-speed="2">2x</button>
+        <div class="player-info-col">
+          <div class="player-meta-line" id="playerMetaLine"></div>
+          <div class="player-tags-preview" id="playerTagsPreview"></div>
+          <div class="player-desc-preview" id="playerDescPreview"></div>
+          <div class="speed-group" id="speedGroup">
+            <button class="speed-btn active" data-speed="1">1x</button>
+            <button class="speed-btn" data-speed="1.25">1.25x</button>
+            <button class="speed-btn" data-speed="1.5">1.5x</button>
+            <button class="speed-btn" data-speed="2">2x</button>
+          </div>
         </div>
-        <button class="capture-btn" id="btnCaptureCover">
-          <svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-            <rect x="4" y="2" width="6" height="2" fill="currentColor"/>
-            <rect x="1" y="4" width="12" height="8" fill="currentColor"/>
-            <rect x="5" y="6" width="4" height="4" fill="#141824"/>
-            <rect x="6" y="7" width="2" height="2" fill="var(--accent)"/>
-          </svg>
-          將目前畫面設為封面
-        </button>
+        <div class="player-actions-col">
+          <button class="capture-btn" id="btnCaptureCover">
+            <svg class="px-icon" width="13" height="13" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
+              <rect x="4" y="2" width="6" height="2" fill="currentColor"/>
+              <rect x="1" y="4" width="12" height="8" fill="currentColor"/>
+              <rect x="5" y="6" width="4" height="4" fill="var(--surface)"/>
+              <rect x="6" y="7" width="2" height="2" fill="var(--accent)"/>
+            </svg>
+            擷取畫面為封面
+          </button>
+          <button class="primary-btn" id="btnToggleEditor" style="height:34px;padding:0 13px;font-size:12.5px;">編輯影片資訊</button>
+        </div>
       </div>
     </div>
 
     <div class="editor-pane">
       <div class="editor-header">
         <span class="editor-heading">編輯影片資訊</span>
-        <button class="close-btn" id="btnCloseModal" title="關閉 (Esc)">X</button>
+        <button class="close-btn" id="btnCloseModal" title="收起編輯">X</button>
       </div>
 
       <div class="field">
@@ -1602,6 +1747,16 @@
     <div class="settings-body">
       <!-- Tab 1: Display & Grid -->
       <div class="settings-panel active" id="panelDisplay">
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <span class="setting-title">卡片與視窗風格</span>
+          </div>
+          <div class="preset-row" id="cardStylePresets">
+            <button type="button" class="preset-btn" data-style="pixel">像素療癒風（手繪邊框＋硬陰影）</button>
+            <button type="button" class="preset-btn" data-style="clean">極簡純淨風（無框圓角縮圖）</button>
+          </div>
+        </div>
+
         <div class="setting-block">
           <div class="setting-label-row">
             <span class="setting-title">網格卡片寬度（每排顯示格數）</span>
@@ -1721,7 +1876,9 @@
     density: localStorage.getItem('shrink_density') || 'normal',
     fontFamily: localStorage.getItem('shrink_font') || 'sans',
     fontScale: parseFloat(localStorage.getItem('shrink_font_scale') || '1') || 1,
+    cardStyle: localStorage.getItem('shrink_card_style') || 'pixel',
     activeVideoId: null,
+    editorOpen: false,
     editingTags: [],
   };
 
@@ -1751,6 +1908,7 @@
     libraryRoot: document.getElementById('libraryRoot'),
     settingsModal: document.getElementById('settingsModal'),
     btnCloseSettings: document.getElementById('btnCloseSettings'),
+    cardStylePresets: document.getElementById('cardStylePresets'),
     gridWidthRange: document.getElementById('gridWidthRange'),
     gridWidthLabel: document.getElementById('gridWidthLabel'),
     gridWidthPresets: document.getElementById('gridWidthPresets'),
@@ -1770,6 +1928,13 @@
     btnOpenTypedPath: document.getElementById('btnOpenTypedPath'),
     wsHistoryList: document.getElementById('wsHistoryList'),
     playerModal: document.getElementById('playerModal'),
+    playerModalBox: document.getElementById('playerModalBox'),
+    playerTitle: document.getElementById('playerTitle'),
+    btnClosePlayerTop: document.getElementById('btnClosePlayerTop'),
+    playerMetaLine: document.getElementById('playerMetaLine'),
+    playerTagsPreview: document.getElementById('playerTagsPreview'),
+    playerDescPreview: document.getElementById('playerDescPreview'),
+    btnToggleEditor: document.getElementById('btnToggleEditor'),
     mainPlayer: document.getElementById('mainPlayer'),
     speedGroup: document.getElementById('speedGroup'),
     btnCaptureCover: document.getElementById('btnCaptureCover'),
@@ -1855,11 +2020,19 @@
     document.documentElement.style.setProperty('--font-scale', String(state.fontScale));
     document.body.dataset.density = state.density;
     document.body.dataset.font = state.fontFamily;
+    document.body.dataset.cardStyle = state.cardStyle;
 
     localStorage.setItem('shrink_grid_width', String(w));
     localStorage.setItem('shrink_density', state.density);
     localStorage.setItem('shrink_font', state.fontFamily);
     localStorage.setItem('shrink_font_scale', String(state.fontScale));
+    localStorage.setItem('shrink_card_style', state.cardStyle);
+
+    if (el.cardStylePresets) {
+      el.cardStylePresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.style === state.cardStyle);
+      });
+    }
 
     if (el.gridWidthRange) el.gridWidthRange.value = String(w);
     if (el.gridWidthLabel) el.gridWidthLabel.textContent = `${w} px`;
@@ -1927,10 +2100,15 @@
       v.onloadedmetadata = () => {
         if (this.activeThumb !== thumbEl) return;
         const dur = v.duration;
-        if (dur && Number.isFinite(dur) && !videoObj.duration) {
-          videoObj.duration = dur;
-          updateCardDuration(videoObj.id, dur);
-          cacheDurationToServer(videoObj.id, dur);
+        const vw = v.videoWidth || 0;
+        const vh = v.videoHeight || 0;
+        const needDur = dur && Number.isFinite(dur) && !videoObj.duration;
+        const needRes = vw > 0 && vh > 0 && (!videoObj.width || !videoObj.height);
+        if (needDur || needRes) {
+          if (needDur) videoObj.duration = dur;
+          if (needRes) { videoObj.width = vw; videoObj.height = vh; }
+          updateCardProbedInfo(videoObj);
+          cacheDurationToServer(videoObj.id, videoObj.duration || 0, videoObj.width, videoObj.height);
         }
         if (state.previewMode === 'highlights' && dur > 22) {
           this.segments = [dur * 0.12, dur * 0.37, dur * 0.62, dur * 0.84];
@@ -2018,12 +2196,12 @@
     }
   }
 
-  // ── Background Duration Prober ──
+  // ── Background Duration & Resolution Prober ──
   const durationQueue = [];
   let activeProbes = 0;
 
   function enqueueDurationProbe(v) {
-    if (v.duration || durationQueue.some(x => x.id === v.id)) return;
+    if ((v.duration && v.width && v.height) || durationQueue.some(x => x.id === v.id)) return;
     durationQueue.push(v);
     pumpDurationQueue();
   }
@@ -2031,17 +2209,26 @@
   function pumpDurationQueue() {
     while (activeProbes < 2 && durationQueue.length > 0) {
       const v = durationQueue.shift();
-      if (v.duration) continue;
+      if (v.duration && v.width && v.height) continue;
       activeProbes++;
       const probe = document.createElement('video');
       probe.preload = 'metadata';
       probe.muted = true;
       const done = () => { probe.removeAttribute('src'); probe.load(); activeProbes--; pumpDurationQueue(); };
       probe.onloadedmetadata = () => {
-        if (probe.duration && Number.isFinite(probe.duration)) {
+        let changed = false;
+        if (probe.duration && Number.isFinite(probe.duration) && !v.duration) {
           v.duration = probe.duration;
-          updateCardDuration(v.id, probe.duration);
-          cacheDurationToServer(v.id, probe.duration);
+          changed = true;
+        }
+        if (probe.videoWidth > 0 && probe.videoHeight > 0 && (!v.width || !v.height)) {
+          v.width = probe.videoWidth;
+          v.height = probe.videoHeight;
+          changed = true;
+        }
+        if (changed) {
+          updateCardProbedInfo(v);
+          cacheDurationToServer(v.id, v.duration || 0, v.width, v.height);
         }
         done();
       };
@@ -2050,16 +2237,32 @@
     }
   }
 
-  function updateCardDuration(videoId, dur) {
-    const badge = document.querySelector(`.card[data-id="${CSS.escape(videoId)}"] .duration-badge`);
-    if (badge) { badge.textContent = formatDuration(dur); badge.style.display = 'block'; }
+  function formatCardMeta(v) {
+    const useRecorded = state.sortBy.startsWith('recorded_') || state.groupBy === 'recorded_month';
+    const dateLabel = (useRecorded && v.recorded_date) ? v.recorded_date : v.date;
+    const parts = [dateLabel];
+    if (v.width && v.height) parts.push(`${v.width}×${v.height}`);
+    const sz = formatSize(v.size_bytes);
+    if (sz) parts.push(sz);
+    return parts.join(' · ');
   }
 
-  function cacheDurationToServer(videoId, dur) {
+  function updateCardProbedInfo(v) {
+    const card = document.querySelector(`.card[data-id="${CSS.escape(v.id)}"]`);
+    if (!card) return;
+    if (v.duration) {
+      const badge = card.querySelector('.duration-badge');
+      if (badge) { badge.textContent = formatDuration(v.duration); badge.style.display = 'block'; }
+    }
+    const meta = card.querySelector('.card-meta');
+    if (meta) meta.textContent = formatCardMeta(v);
+  }
+
+  function cacheDurationToServer(videoId, dur, width, height) {
     fetch('/api/video/duration', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: videoId, duration: dur }),
+      body: JSON.stringify({ id: videoId, duration: dur || 0, width: width || null, height: height || null }),
     }).catch(() => {});
   }
 
@@ -2257,8 +2460,16 @@
     const durBadge = document.createElement('span');
     durBadge.className = 'duration-badge';
     if (v.duration) durBadge.textContent = formatDuration(v.duration);
-    else { durBadge.style.display = 'none'; enqueueDurationProbe(v); }
+    else durBadge.style.display = 'none';
+    if (!v.duration || !v.width || !v.height) enqueueDurationProbe(v);
     thumb.appendChild(durBadge);
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'card-edit-btn';
+    editBtn.title = '編輯標題、標籤與備註';
+    editBtn.textContent = '編輯';
+    editBtn.addEventListener('click', e => { e.stopPropagation(); openPlayerModal(v.id, true); });
+    thumb.appendChild(editBtn);
 
     const segProgress = document.createElement('div');
     segProgress.className = 'seg-progress';
@@ -2270,28 +2481,14 @@
     const body = document.createElement('div');
     body.className = 'card-body';
 
-    const topRow = document.createElement('div');
-    topRow.className = 'card-top';
-
     const titleEl = document.createElement('h3');
     titleEl.className = 'card-title';
     titleEl.textContent = v.title;
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'card-edit-btn';
-    editBtn.title = '編輯標題、標籤與備註';
-    editBtn.innerHTML = PX.pencil;
-    editBtn.addEventListener('click', e => { e.stopPropagation(); openPlayerModal(v.id, true); });
-
-    topRow.appendChild(titleEl);
-    topRow.appendChild(editBtn);
-    body.appendChild(topRow);
+    body.appendChild(titleEl);
 
     const metaRow = document.createElement('div');
     metaRow.className = 'card-meta';
-    const useRecorded = state.sortBy.startsWith('recorded_') || state.groupBy === 'recorded_month';
-    const timeLabel = useRecorded && v.recorded_at ? v.recorded_at.slice(0, 16) : v.date;
-    metaRow.textContent = `${timeLabel} · ${formatSize(v.size_bytes)}`;
+    metaRow.textContent = formatCardMeta(v);
     body.appendChild(metaRow);
 
     if (v.description) {
@@ -2532,14 +2729,70 @@
     } catch {}
   }
 
-  // ── Player & Metadata Editor ──
-  function openPlayerModal(videoId, focusTitle) {
+  // ── Player & Metadata Editor (Theater-First) ──
+  function setEditorOpen(isOpen) {
+    state.editorOpen = isOpen;
+    el.playerModalBox.classList.toggle('editing', isOpen);
+    el.btnToggleEditor.textContent = isOpen ? '收起編輯' : '編輯影片資訊';
+    if (isOpen) setTimeout(() => el.editTitle.focus(), 50);
+  }
+
+  function renderPlayerInfo(v) {
+    el.playerTitle.textContent = v.title;
+    const parts = [v.date];
+    if (v.width && v.height) parts.push(`${v.width}×${v.height}`);
+    if (v.duration) parts.push(formatDuration(v.duration));
+    const sz = formatSize(v.size_bytes);
+    if (sz) parts.push(sz);
+    el.playerMetaLine.textContent = parts.join(' · ');
+
+    el.playerTagsPreview.innerHTML = '';
+    if (v.tags && v.tags.length > 0) {
+      el.playerTagsPreview.style.display = 'flex';
+      for (const t of v.tags) {
+        const span = document.createElement('span');
+        span.className = 'mini-tag';
+        span.textContent = t;
+        el.playerTagsPreview.appendChild(span);
+      }
+    } else {
+      el.playerTagsPreview.style.display = 'none';
+    }
+
+    if (v.description && v.description.trim()) {
+      el.playerDescPreview.textContent = v.description;
+      el.playerDescPreview.style.display = '-webkit-box';
+    } else {
+      el.playerDescPreview.textContent = '';
+      el.playerDescPreview.style.display = 'none';
+    }
+  }
+
+  function openPlayerModal(videoId, openEditor) {
     previewEngine.stop();
     const v = state.videos.find(item => item.id === videoId);
     if (!v) return;
 
     state.activeVideoId = v.id;
     state.editingTags = [...v.tags];
+    el.mainPlayer.onloadedmetadata = () => {
+      if (state.activeVideoId !== v.id) return;
+      let changed = false;
+      if (el.mainPlayer.duration && Number.isFinite(el.mainPlayer.duration) && !v.duration) {
+        v.duration = el.mainPlayer.duration;
+        changed = true;
+      }
+      if (el.mainPlayer.videoWidth > 0 && el.mainPlayer.videoHeight > 0 && (!v.width || !v.height)) {
+        v.width = el.mainPlayer.videoWidth;
+        v.height = el.mainPlayer.videoHeight;
+        changed = true;
+      }
+      if (changed) {
+        updateCardProbedInfo(v);
+        renderPlayerInfo(v);
+        cacheDurationToServer(v.id, v.duration || 0, v.width, v.height);
+      }
+    };
     el.mainPlayer.src = v.video_url;
     el.mainPlayer.playbackRate = 1;
     el.speedGroup.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', b.dataset.speed === '1'));
@@ -2553,20 +2806,23 @@
     el.editFileInfo.textContent = `FILE: ${v.id} (${formatSize(v.size_bytes)})${shootNote}`;
     el.editFileInfo.style.whiteSpace = 'pre-line';
 
+    renderPlayerInfo(v);
     renderEditorTags();
+    setEditorOpen(Boolean(openEditor));
     el.playerModal.classList.add('open');
     el.playerModal.setAttribute('aria-hidden', 'false');
 
-    if (focusTitle) setTimeout(() => el.editTitle.focus(), 50);
-    else el.mainPlayer.play().catch(() => {});
+    if (!openEditor) el.mainPlayer.play().catch(() => {});
   }
 
   function closePlayerModal() {
+    el.mainPlayer.onloadedmetadata = null;
     el.mainPlayer.pause();
     el.mainPlayer.removeAttribute('src');
     el.mainPlayer.load();
     el.playerModal.classList.remove('open');
     el.playerModal.setAttribute('aria-hidden', 'true');
+    setEditorOpen(false);
     state.activeVideoId = null;
   }
 
@@ -2660,6 +2916,7 @@
         v.date = payload.custom_date || v.file_date;
         v.tags = [...payload.tags];
         v.description = payload.description;
+        renderPlayerInfo(v);
       }
       renderTagBar();
       renderLibrary();
@@ -2868,6 +3125,12 @@
   el.settingsModal.querySelectorAll('.settings-tab').forEach(btn => {
     btn.onclick = () => switchSettingsTab(btn.dataset.tab);
   });
+  el.cardStylePresets.addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    state.cardStyle = btn.dataset.style;
+    applyDisplayPrefs();
+  });
   el.gridWidthRange.oninput = e => {
     state.gridWidth = parseInt(e.target.value, 10);
     applyDisplayPrefs();
@@ -2897,6 +3160,7 @@
     applyDisplayPrefs();
   });
   el.btnResetDisplay.onclick = () => {
+    state.cardStyle = 'pixel';
     state.gridWidth = 280;
     state.density = 'normal';
     state.fontFamily = 'sans';
@@ -2970,9 +3234,11 @@
   });
 
   el.btnCaptureCover.onclick = captureCurrentFrameAsCover;
+  el.btnToggleEditor.onclick = () => setEditorOpen(!state.editorOpen);
   el.btnSaveEdit.onclick = saveCurrentEdit;
-  el.btnCloseModal.onclick = closePlayerModal;
-  el.btnCancelEdit.onclick = closePlayerModal;
+  el.btnClosePlayerTop.onclick = closePlayerModal;
+  el.btnCloseModal.onclick = () => setEditorOpen(false);
+  el.btnCancelEdit.onclick = () => setEditorOpen(false);
   el.playerModal.addEventListener('click', e => { if (e.target === el.playerModal) closePlayerModal(); });
 
   document.addEventListener('keydown', e => {

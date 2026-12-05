@@ -669,6 +669,13 @@ class LibraryStore:
                 if not isinstance(duration, (int, float)) or duration <= 0:
                     duration = None
 
+                width = entry_meta.get("width")
+                height = entry_meta.get("height")
+                if not isinstance(width, int) or width <= 0:
+                    width = None
+                if not isinstance(height, int) or height <= 0:
+                    height = None
+
                 cover_url = None
                 if cover_path is not None:
                     try:
@@ -695,6 +702,8 @@ class LibraryStore:
                         "recorded_source": recorded_source,
                         "size_bytes": stat.st_size,
                         "duration": duration,
+                        "width": width,
+                        "height": height,
                         "tags": tags,
                         "description": str(entry_meta.get("description", "")),
                     }
@@ -746,8 +755,21 @@ class LibraryStore:
             self._save_metadata_unlocked(meta)
             return entry
 
-    def cache_duration(self, video_id: str, duration: float) -> None:
-        if not video_id or duration <= 0:
+    def cache_duration(
+        self,
+        video_id: str,
+        duration: float = 0.0,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> None:
+        if not video_id:
+            return
+        has_dur = isinstance(duration, (int, float)) and duration > 0
+        has_res = (
+            isinstance(width, int) and width > 0
+            and isinstance(height, int) and height > 0
+        )
+        if not has_dur and not has_res:
             return
         video_root = self.get_active_root()
         if video_root is None:
@@ -758,7 +780,11 @@ class LibraryStore:
             meta = self._load_metadata_unlocked()
             ws_bucket = meta["workspaces"].setdefault(ws_key, {})
             entry = ws_bucket.setdefault(video_id, {})
-            entry["duration"] = round(float(duration), 2)
+            if has_dur:
+                entry["duration"] = round(float(duration), 2)
+            if has_res:
+                entry["width"] = int(width)
+                entry["height"] = int(height)
             self._save_metadata_unlocked(meta)
 
     def save_cover(self, video_id: str, image_data: str) -> str:
@@ -937,9 +963,13 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/video/duration":
+                raw_w = body.get("width")
+                raw_h = body.get("height")
                 self.store.cache_duration(
                     str(body.get("id", "")),
-                    float(body.get("duration", 0)),
+                    float(body.get("duration", 0) or 0),
+                    int(raw_w) if raw_w else None,
+                    int(raw_h) if raw_h else None,
                 )
                 self._send_json({"ok": True})
                 return
