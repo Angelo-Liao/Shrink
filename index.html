@@ -7,27 +7,27 @@
 <style>
   /* ── Cozy Pixel Palette (Inspired by Autumn Lake Day & Twilight Mountain Dusk) ── */
   :root {
-    --bg: #F3ECE2;
-    --sidebar-bg: #E9DFD1;
-    --surface: #FAF6EE;
-    --surface-hover: #EFE6D8;
-    --surface-elevated: #FBF8F2;
-    --border: #C8BCA9;
-    --border-strong: #6E6259;
-    --pixel-shadow: #B9AA96;
-    --pixel-shadow-strong: #4B4340;
+    --bg: #FAF7F2;
+    --sidebar-bg: #F3EDE4;
+    --surface: #FFFDF9;
+    --surface-hover: #F5EFE6;
+    --surface-elevated: #FFFDFB;
+    --border: #DBD1C3;
+    --border-strong: #7B6F65;
+    --pixel-shadow: #CFC4B4;
+    --pixel-shadow-strong: #5C534E;
     --text: #272B3A;
     --text-muted: #5F5B63;
     --text-faint: #8C8583;
     --accent: #C55A38;          /* Autumn Maple Rust */
     --accent-hover: #A84829;
-    --accent-soft: #F3DDD2;
+    --accent-soft: #F6E4DA;
     --accent-text: #8C381E;
     --pine: #4A6558;            /* Deep Pine Accent */
-    --pine-soft: #DCE7E1;
+    --pine-soft: #E3EDE8;
     --pine-text: #2F483C;
     --overlay: rgba(24, 27, 39, 0.76);
-    --thumb-bg: #DFD5C6;
+    --thumb-bg: #EBE4D9;
     --sidebar-w: 262px;
     --card-min-w: 280px;
     --card-gap: 18px;
@@ -572,6 +572,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--card-min-w), 1fr));
     gap: var(--card-gap);
+    align-items: start;
   }
 
   .video-container.view-list {
@@ -1402,6 +1403,207 @@
     outline: none;
   }
   .tag-mgr-add-row input:focus { border-color: var(--accent); }
+
+  /* ── Media Type Filter Bar & Toggle Switch ── */
+  .media-type-bar {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .media-type-bar.show { display: flex; }
+
+  .toggle-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .toggle-switch input { display: none; }
+  .toggle-track {
+    width: 42px;
+    height: 22px;
+    background: var(--border);
+    border: 2px solid var(--border-strong);
+    position: relative;
+    transition: background 0.14s ease;
+    flex-shrink: 0;
+  }
+  .toggle-track::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 14px;
+    height: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    transition: transform 0.14s ease;
+  }
+  .toggle-switch input:checked + .toggle-track { background: var(--accent); }
+  .toggle-switch input:checked + .toggle-track::after { transform: translateX(20px); }
+
+  /* ── Comic & Photo Reader Modal ── */
+  .reader-modal {
+    width: min(1080px, 100%);
+    height: min(92vh, 920px);
+    background: var(--surface-elevated);
+    border: 2px solid var(--border-strong);
+    box-shadow: 6px 6px 0 var(--pixel-shadow-strong);
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 1fr;
+    transition: width 0.16s ease;
+  }
+  .reader-modal.editing {
+    width: min(1320px, 100%);
+    grid-template-columns: minmax(0, 1.65fr) minmax(310px, 0.85fr);
+  }
+  body[data-card-style="clean"] .reader-modal {
+    border-width: 1px;
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+  @media (max-width: 920px) {
+    .reader-modal.editing { grid-template-columns: 1fr; overflow-y: auto; }
+  }
+
+  .reader-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--surface-elevated);
+  }
+
+  .reader-stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    background: #0D1018;
+    margin: 8px 12px 0;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+
+  .reader-stage.mode-scroll {
+    display: block;
+    overflow-y: auto;
+    padding: 10px 0;
+  }
+
+  .reader-spread {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px;
+  }
+
+  .reader-spread.rtl { flex-direction: row-reverse; }
+
+  .reader-page-img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .reader-spread.is-double .reader-page-img {
+    max-width: calc(50% - 3px);
+  }
+
+  .reader-scroll-list {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px 24px;
+  }
+
+  .reader-scroll-list img {
+    max-width: min(880px, 100%);
+    height: auto;
+    display: block;
+  }
+
+  .reader-nav-zone {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 36%;
+    z-index: 4;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    opacity: 0;
+    transition: opacity 0.14s ease;
+  }
+  .reader-nav-zone:hover { opacity: 1; }
+  .reader-nav-zone.left { left: 0; justify-content: flex-start; padding-left: 14px; }
+  .reader-nav-zone.right { right: 0; justify-content: flex-end; padding-right: 14px; }
+  .reader-stage.mode-scroll .reader-nav-zone { display: none; }
+
+  .reader-nav-pill {
+    width: 38px;
+    height: 38px;
+    background: rgba(16, 20, 32, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    color: #F6EFE6;
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+  }
+
+  .reader-bar {
+    padding: 10px 12px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+  }
+
+  .reader-pager {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .reader-page-text {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    min-width: 78px;
+    text-align: center;
+  }
+
+  .reader-scrubber {
+    width: 120px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .reader-editor-pane {
+    padding: 16px 18px;
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+    border-left: 2px solid var(--border);
+  }
+  .reader-modal.editing .reader-editor-pane { display: flex; }
 </style>
 </head>
 <body>
@@ -1475,7 +1677,7 @@
     <div class="sidebar-brand" id="brandReset" title="回到目前工作區全部影片">
       <div class="brand-top">
         <svg class="px-icon brand-wordmark" viewBox="0 0 31 7" width="124" height="28" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM1 3h3v1h-3zM4 4h1v1h-1zM0 5h1v1h-1zM4 5h1v1h-1zM1 6h3v1h-3zM6 0h1v1h-1zM6 1h1v1h-1zM6 2h4v1h-4zM6 3h1v1h-1zM10 3h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM6 6h1v1h-1zM10 6h1v1h-1zM12 2h1v1h-1zM14 2h2v1h-2zM12 3h2v1h-2zM12 4h1v1h-1zM12 5h1v1h-1zM12 6h1v1h-1zM18 0h1v1h-1zM17 2h2v1h-2zM18 3h1v1h-1zM18 4h1v1h-1zM18 5h1v1h-1zM17 6h3v1h-3zM21 2h4v1h-4zM21 3h1v1h-1zM25 3h1v1h-1zM21 4h1v1h-1zM25 4h1v1h-1zM21 5h1v1h-1zM25 5h1v1h-1zM21 6h1v1h-1zM25 6h1v1h-1zM27 0h1v1h-1zM27 1h1v1h-1zM27 2h1v1h-1zM30 2h1v1h-1zM27 3h1v1h-1zM29 3h1v1h-1zM27 4h2v1h-2zM27 5h1v1h-1zM29 5h1v1h-1zM27 6h1v1h-1zM30 6h1v1h-1z"/></svg>
-        <span class="brand-ver">v0.5.1</span>
+        <span class="brand-ver">v0.6.0</span>
       </div>
       <div class="brand-tagline">一個留給回憶的房間。</div>
       <div class="pixel-frame">
@@ -1586,6 +1788,12 @@
 
     <div class="scroll-canvas">
       <div class="context-crumb" id="contextCrumb"></div>
+      <div class="media-type-bar" id="mediaTypeBar" role="group" aria-label="媒體類型篩選">
+        <button type="button" class="tag-chip active" data-mtype="all">全部</button>
+        <button type="button" class="tag-chip" data-mtype="video">影片</button>
+        <button type="button" class="tag-chip" data-mtype="comic">漫畫／圖集</button>
+        <button type="button" class="tag-chip" data-mtype="photo">照片</button>
+      </div>
       <section class="toolbar">
         <div class="tag-bar" id="tagBar"></div>
         <div class="select-group">
@@ -1738,6 +1946,86 @@
   </div>
 </div>
 
+<!-- Comic & Photo Reader Modal -->
+<div class="modal-backdrop" id="readerModal" aria-hidden="true">
+  <div class="reader-modal" id="readerModalBox" role="dialog" aria-modal="true">
+    <div class="reader-pane">
+      <div class="player-top">
+        <div class="player-title" id="readerTitle"></div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="brand-ver" id="readerMetaSummary"></span>
+          <button class="close-btn" id="btnCloseReader" title="關閉 (Esc)">X</button>
+        </div>
+      </div>
+
+      <div class="reader-stage" id="readerStage">
+        <div class="reader-nav-zone left" id="readerZoneLeft" title="上一頁 / 下一頁">
+          <span class="reader-nav-pill">&lt;</span>
+        </div>
+        <div class="reader-spread" id="readerSpread"></div>
+        <div class="reader-scroll-list" id="readerScrollList" style="display:none;"></div>
+        <div class="reader-nav-zone right" id="readerZoneRight" title="下一頁 / 上一頁">
+          <span class="reader-nav-pill">&gt;</span>
+        </div>
+      </div>
+
+      <div class="reader-bar">
+        <div class="reader-pager">
+          <button type="button" class="seek-btn" id="btnReaderPrev" title="上一頁">上一頁</button>
+          <span class="reader-page-text" id="readerPageText">1 / 1</span>
+          <input type="range" class="reader-scrubber" id="readerScrubber" min="0" max="0" value="0">
+          <button type="button" class="seek-btn" id="btnReaderNext" title="下一頁">下一頁</button>
+        </div>
+
+        <div class="player-controls-row">
+          <div class="speed-group" id="readerModeGroup">
+            <button type="button" class="speed-btn active" data-rmode="single">單頁</button>
+            <button type="button" class="speed-btn" data-rmode="spread">雙頁</button>
+            <button type="button" class="speed-btn" data-rmode="scroll">捲動</button>
+          </div>
+          <button type="button" class="seek-btn" id="btnReaderDir" title="切換閱讀方向">左→右</button>
+        </div>
+
+        <div class="player-actions-col">
+          <button type="button" class="capture-btn" id="btnSetComicCover">設此頁為封面</button>
+          <button type="button" class="primary-btn" id="btnToggleReaderEditor" style="height:34px;padding:0 13px;font-size:12.5px;">編輯資訊</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="reader-editor-pane">
+      <div class="editor-header">
+        <span class="editor-heading">編輯圖集／照片資訊</span>
+        <button class="close-btn" id="btnCloseReaderEditor" title="收起編輯">X</button>
+      </div>
+      <div class="field">
+        <label for="rEditTitle">顯示標題</label>
+        <input type="text" id="rEditTitle" placeholder="輸入標題...">
+      </div>
+      <div class="field">
+        <label for="rEditDate">日期</label>
+        <input type="date" id="rEditDate">
+      </div>
+      <div class="field">
+        <label>標籤（點擊快速加入，或輸入按 Enter 新增）</label>
+        <div class="tag-editor-box" id="rEditTagBox">
+          <input type="text" id="rEditTagInput" class="tag-inline-input" placeholder="輸入新標籤按 Enter...">
+        </div>
+        <div class="tag-suggestions" id="rEditTagSuggestions"></div>
+      </div>
+      <div class="field">
+        <label for="rEditDesc">個人備註 / 心得</label>
+        <textarea id="rEditDesc" placeholder="寫下筆記或回憶..."></textarea>
+      </div>
+      <div class="file-info" id="rEditFileInfo"></div>
+      <div class="editor-footer">
+        <button class="icon-btn" id="btnCancelReaderEdit">取消</button>
+        <button class="primary-btn" id="btnSaveReaderEdit">儲存變更</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Settings Modal (Display, Grid Density, Fonts, Per-Workspace Tag Groups) -->
 <div class="modal-backdrop" id="settingsModal" aria-hidden="true">
   <div class="settings-modal" role="dialog" aria-modal="true">
@@ -1757,6 +2045,19 @@
     <div class="settings-body">
       <!-- Tab 1: Display & Grid -->
       <div class="settings-panel active" id="panelDisplay">
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <div>
+              <div class="setting-title">此工作區：啟用圖片／漫畫瀏覽</div>
+              <div class="setting-hint" id="enableImagesHint">開啟後可瀏覽漫畫資料夾與散裝照片（已配對的影片封面會自動排除，不影響其他工作區）。</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="toggleEnableImages">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
         <div class="setting-block">
           <div class="setting-label-row">
             <span class="setting-title">卡片與視窗風格</span>
@@ -1871,6 +2172,8 @@
     tagGroups: {},
     workspaces: [],
     activeWorkspace: null,
+    wsSettings: { enable_images: false },
+    mediaTypeFilter: 'all',
     selectedFolder: null,
     collapsedFolders: new Set(),
     selectedTags: new Set(),
@@ -1890,6 +2193,13 @@
     activeVideoId: null,
     editorOpen: false,
     editingTags: [],
+    readerItemId: null,
+    readerPages: [],
+    readerIndex: 0,
+    readerMode: localStorage.getItem('shrink_reader_mode') || 'single',
+    readerDir: localStorage.getItem('shrink_reader_dir') || 'ltr',
+    readerEditorOpen: false,
+    readerEditingTags: [],
   };
 
   const el = {
@@ -1911,6 +2221,7 @@
     themeIcon: document.getElementById('themeIcon'),
     btnSettings: document.getElementById('btnSettings'),
     brandReset: document.getElementById('brandReset'),
+    mediaTypeBar: document.getElementById('mediaTypeBar'),
     tagBar: document.getElementById('tagBar'),
     yearFilterSelect: document.getElementById('yearFilterSelect'),
     groupBySelect: document.getElementById('groupBySelect'),
@@ -1918,6 +2229,8 @@
     libraryRoot: document.getElementById('libraryRoot'),
     settingsModal: document.getElementById('settingsModal'),
     btnCloseSettings: document.getElementById('btnCloseSettings'),
+    toggleEnableImages: document.getElementById('toggleEnableImages'),
+    enableImagesHint: document.getElementById('enableImagesHint'),
     cardStylePresets: document.getElementById('cardStylePresets'),
     gridWidthRange: document.getElementById('gridWidthRange'),
     gridWidthLabel: document.getElementById('gridWidthLabel'),
@@ -1959,6 +2272,34 @@
     editTagSuggestions: document.getElementById('editTagSuggestions'),
     editDesc: document.getElementById('editDesc'),
     editFileInfo: document.getElementById('editFileInfo'),
+    readerModal: document.getElementById('readerModal'),
+    readerModalBox: document.getElementById('readerModalBox'),
+    readerTitle: document.getElementById('readerTitle'),
+    readerMetaSummary: document.getElementById('readerMetaSummary'),
+    btnCloseReader: document.getElementById('btnCloseReader'),
+    readerStage: document.getElementById('readerStage'),
+    readerZoneLeft: document.getElementById('readerZoneLeft'),
+    readerZoneRight: document.getElementById('readerZoneRight'),
+    readerSpread: document.getElementById('readerSpread'),
+    readerScrollList: document.getElementById('readerScrollList'),
+    btnReaderPrev: document.getElementById('btnReaderPrev'),
+    btnReaderNext: document.getElementById('btnReaderNext'),
+    readerPageText: document.getElementById('readerPageText'),
+    readerScrubber: document.getElementById('readerScrubber'),
+    readerModeGroup: document.getElementById('readerModeGroup'),
+    btnReaderDir: document.getElementById('btnReaderDir'),
+    btnSetComicCover: document.getElementById('btnSetComicCover'),
+    btnToggleReaderEditor: document.getElementById('btnToggleReaderEditor'),
+    btnCloseReaderEditor: document.getElementById('btnCloseReaderEditor'),
+    rEditTitle: document.getElementById('rEditTitle'),
+    rEditDate: document.getElementById('rEditDate'),
+    rEditTagBox: document.getElementById('rEditTagBox'),
+    rEditTagInput: document.getElementById('rEditTagInput'),
+    rEditTagSuggestions: document.getElementById('rEditTagSuggestions'),
+    rEditDesc: document.getElementById('rEditDesc'),
+    rEditFileInfo: document.getElementById('rEditFileInfo'),
+    btnCancelReaderEdit: document.getElementById('btnCancelReaderEdit'),
+    btnSaveReaderEdit: document.getElementById('btnSaveReaderEdit'),
     toast: document.getElementById('toast'),
   };
 
@@ -2355,6 +2696,27 @@
   }
 
   // ── Filtering & Rendering ──
+  function renderMediaTypeBar() {
+    const enabled = Boolean(state.wsSettings && state.wsSettings.enable_images);
+    el.mediaTypeBar.classList.toggle('show', enabled);
+    if (!enabled) {
+      state.mediaTypeFilter = 'all';
+      return;
+    }
+    const counts = { all: state.videos.length, video: 0, comic: 0, photo: 0 };
+    for (const v of state.videos) {
+      const mt = v.media_type || 'video';
+      if (mt in counts) counts[mt]++;
+    }
+    const labels = { all: '全部', video: '影片', comic: '漫畫／圖集', photo: '照片' };
+    el.mediaTypeBar.querySelectorAll('[data-mtype]').forEach(btn => {
+      const mt = btn.dataset.mtype;
+      btn.style.display = (mt === 'photo' && counts.photo === 0) ? 'none' : 'inline-flex';
+      btn.classList.toggle('active', state.mediaTypeFilter === mt);
+      btn.innerHTML = `${labels[mt]} <span class="tag-count">${counts[mt]}</span>`;
+    });
+  }
+
   function renderYearFilter() {
     const years = new Set();
     for (const v of state.videos) {
@@ -2373,6 +2735,10 @@
   function getFilteredVideos() {
     const q = state.searchQuery.trim().toLowerCase();
     return state.videos.filter(v => {
+      if (state.mediaTypeFilter !== 'all') {
+        const mt = v.media_type || 'video';
+        if (mt !== state.mediaTypeFilter) return false;
+      }
       if (state.selectedFolder === '') {
         if (v.folder !== '') return false;
       } else if (state.selectedFolder !== null) {
@@ -2439,6 +2805,9 @@
   }
 
   function createCardElement(v) {
+    const mt = v.media_type || 'video';
+    const isVideo = mt === 'video';
+
     const card = document.createElement('article');
     card.className = 'card';
     card.dataset.id = v.id;
@@ -2453,8 +2822,26 @@
       img.alt = v.title;
       img.loading = 'lazy';
       img.decoding = 'async';
+      if (!isVideo) {
+        img.onload = () => {
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const rawRatio = img.naturalWidth / img.naturalHeight;
+            let clamped = rawRatio;
+            if (rawRatio < 0.95) clamped = Math.max(0.62, Math.min(0.85, rawRatio));
+            else if (rawRatio > 1.05) clamped = Math.max(1.2, Math.min(1.85, rawRatio));
+            else clamped = 1;
+            thumb.style.aspectRatio = String(clamped);
+            if (!v.width || !v.height) {
+              v.width = img.naturalWidth;
+              v.height = img.naturalHeight;
+              const m = card.querySelector('.card-meta');
+              if (m) m.textContent = formatCardMeta(v);
+            }
+          }
+        };
+      }
       thumb.appendChild(img);
-    } else {
+    } else if (isVideo) {
       const fallbackVid = document.createElement('video');
       fallbackVid.className = 'thumb-fallback-video';
       fallbackVid.muted = true;
@@ -2464,30 +2851,44 @@
       thumb.appendChild(fallbackVid);
     }
 
-    const previewBadge = document.createElement('span');
-    previewBadge.className = 'preview-badge';
-    thumb.appendChild(previewBadge);
+    if (isVideo) {
+      const previewBadge = document.createElement('span');
+      previewBadge.className = 'preview-badge';
+      thumb.appendChild(previewBadge);
+    }
 
     const durBadge = document.createElement('span');
     durBadge.className = 'duration-badge';
-    if (v.duration) durBadge.textContent = formatDuration(v.duration);
-    else durBadge.style.display = 'none';
-    if (!v.duration || !v.width || !v.height) enqueueDurationProbe(v);
+    if (isVideo) {
+      if (v.duration) durBadge.textContent = formatDuration(v.duration);
+      else durBadge.style.display = 'none';
+      if (!v.duration || !v.width || !v.height) enqueueDurationProbe(v);
+    } else if (mt === 'comic') {
+      durBadge.textContent = `${v.page_count || 0} 頁`;
+    } else {
+      durBadge.textContent = '照片';
+    }
     thumb.appendChild(durBadge);
 
     const editBtn = document.createElement('button');
     editBtn.className = 'card-edit-btn';
     editBtn.title = '編輯標題、標籤與備註';
     editBtn.textContent = '編輯';
-    editBtn.addEventListener('click', e => { e.stopPropagation(); openPlayerModal(v.id, true); });
+    editBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (isVideo) openPlayerModal(v.id, true);
+      else openReaderModal(v.id, true);
+    });
     thumb.appendChild(editBtn);
 
-    const segProgress = document.createElement('div');
-    segProgress.className = 'seg-progress';
-    thumb.appendChild(segProgress);
+    if (isVideo) {
+      const segProgress = document.createElement('div');
+      segProgress.className = 'seg-progress';
+      thumb.appendChild(segProgress);
 
-    thumb.addEventListener('mouseenter', () => previewEngine.scheduleStart(thumb, v));
-    thumb.addEventListener('mouseleave', () => previewEngine.stop());
+      thumb.addEventListener('mouseenter', () => previewEngine.scheduleStart(thumb, v));
+      thumb.addEventListener('mouseleave', () => previewEngine.stop());
+    }
 
     const body = document.createElement('div');
     body.className = 'card-body';
@@ -2523,7 +2924,10 @@
 
     card.appendChild(thumb);
     card.appendChild(body);
-    card.addEventListener('click', () => openPlayerModal(v.id, false));
+    card.addEventListener('click', () => {
+      if (isVideo) openPlayerModal(v.id, false);
+      else openReaderModal(v.id, false);
+    });
     return card;
   }
 
@@ -2695,8 +3099,10 @@
 
       state.activeWorkspace = data.workspace;
       state.workspaces = data.workspaces || [];
+      state.wsSettings = data.settings || { enable_images: false };
       state.videos = data.videos || [];
       state.tagGroups = data.tag_groups || {};
+      state.mediaTypeFilter = 'all';
       state.selectedFolder = null;
       state.selectedTags.clear();
       state.selectedYear = 'all';
@@ -2704,6 +3110,7 @@
 
       renderWorkspaceDock();
       renderFolderTree();
+      renderMediaTypeBar();
       renderYearFilter();
       renderTagBar();
       renderLibrary();
@@ -2966,9 +3373,280 @@
     }
   }
 
+  // ── Comic & Photo Reader Modal ──
+  function setReaderEditorOpen(isOpen) {
+    state.readerEditorOpen = isOpen;
+    el.readerModalBox.classList.toggle('editing', isOpen);
+    el.btnToggleReaderEditor.textContent = isOpen ? '收起編輯' : '編輯資訊';
+    if (isOpen) setTimeout(() => el.rEditTitle.focus(), 50);
+  }
+
+  function preloadReaderNeighbors() {
+    const pages = state.readerPages;
+    for (let offset = 1; offset <= 2; offset++) {
+      const idx = state.readerIndex + offset;
+      if (idx < pages.length && pages[idx] && pages[idx].url) {
+        const pre = new Image();
+        pre.src = pages[idx].url;
+      }
+    }
+  }
+
+  function renderReaderView() {
+    const pages = state.readerPages;
+    const total = pages.length;
+    if (total === 0) return;
+
+    state.readerIndex = Math.max(0, Math.min(total - 1, state.readerIndex));
+    const mode = state.readerMode;
+    const isRtl = state.readerDir === 'rtl';
+
+    el.readerModeGroup.querySelectorAll('.speed-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.rmode === mode);
+    });
+    el.btnReaderDir.textContent = isRtl ? '右→左（日漫）' : '左→右';
+    el.readerScrubber.max = String(Math.max(0, total - 1));
+    el.readerScrubber.value = String(state.readerIndex);
+
+    el.readerStage.classList.toggle('mode-scroll', mode === 'scroll');
+
+    if (mode === 'scroll') {
+      el.readerSpread.style.display = 'none';
+      el.readerScrollList.style.display = 'flex';
+      if (el.readerScrollList.dataset.loadedId !== state.readerItemId) {
+        el.readerScrollList.innerHTML = '';
+        el.readerScrollList.dataset.loadedId = state.readerItemId || '';
+        const frag = document.createDocumentFragment();
+        for (const p of pages) {
+          const img = document.createElement('img');
+          img.src = p.url;
+          img.alt = p.name || '';
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          frag.appendChild(img);
+        }
+        el.readerScrollList.appendChild(frag);
+      }
+      el.readerPageText.textContent = `共 ${total} 頁`;
+      return;
+    }
+
+    el.readerScrollList.style.display = 'none';
+    el.readerSpread.style.display = 'flex';
+    el.readerSpread.classList.toggle('rtl', isRtl);
+
+    const isDouble = mode === 'spread' && total > 1 && state.readerIndex + 1 < total;
+    el.readerSpread.classList.toggle('is-double', isDouble);
+    el.readerSpread.innerHTML = '';
+
+    const p1 = pages[state.readerIndex];
+    const img1 = document.createElement('img');
+    img1.className = 'reader-page-img';
+    img1.src = p1.url;
+    img1.alt = p1.name || '';
+    el.readerSpread.appendChild(img1);
+
+    if (isDouble) {
+      const p2 = pages[state.readerIndex + 1];
+      const img2 = document.createElement('img');
+      img2.className = 'reader-page-img';
+      img2.src = p2.url;
+      img2.alt = p2.name || '';
+      el.readerSpread.appendChild(img2);
+      el.readerPageText.textContent = `${state.readerIndex + 1}-${state.readerIndex + 2} / ${total}`;
+    } else {
+      el.readerPageText.textContent = `${state.readerIndex + 1} / ${total}`;
+    }
+
+    // If browsing loose photos, sync title & active item id
+    if (p1.photoItemId) {
+      state.readerItemId = p1.photoItemId;
+      const ph = state.videos.find(x => x.id === p1.photoItemId);
+      if (ph) syncReaderItemMeta(ph);
+    }
+
+    preloadReaderNeighbors();
+  }
+
+  function readerStep(delta) {
+    if (state.readerMode === 'scroll') return;
+    const step = state.readerMode === 'spread' ? 2 : 1;
+    const total = state.readerPages.length;
+    if (total <= 1) return;
+    const nextIdx = Math.max(0, Math.min(total - 1, state.readerIndex + delta * step));
+    if (nextIdx !== state.readerIndex) {
+      state.readerIndex = nextIdx;
+      renderReaderView();
+    }
+  }
+
+  function syncReaderItemMeta(item) {
+    el.readerTitle.textContent = item.title;
+    el.readerMetaSummary.textContent = formatCardMeta(item);
+    el.rEditTitle.value = item.title;
+    el.rEditDate.value = item.date;
+    el.rEditDesc.value = item.description || '';
+    state.readerEditingTags = [...(item.tags || [])];
+    el.rEditFileInfo.textContent = item.media_type === 'comic'
+      ? `FOLDER: ${item.folder} (${item.page_count} 頁 · ${formatSize(item.size_bytes)})`
+      : `FILE: ${item.filename} (${formatSize(item.size_bytes)})`;
+    renderReaderEditorTags();
+  }
+
+  function openReaderModal(itemId, openEditor) {
+    previewEngine.stop();
+    const item = state.videos.find(x => x.id === itemId);
+    if (!item) return;
+
+    state.readerItemId = item.id;
+    el.readerScrollList.dataset.loadedId = '';
+
+    if (item.media_type === 'comic') {
+      state.readerPages = item.pages || [];
+      state.readerIndex = 0;
+      el.btnSetComicCover.style.display = 'inline-flex';
+      el.readerModeGroup.style.display = 'inline-flex';
+      el.btnReaderDir.style.display = 'inline-flex';
+    } else {
+      // Loose photo: collect all currently filtered loose photos so left/right flips seamlessly
+      const filteredPhotos = getFilteredVideos().filter(x => x.media_type === 'photo');
+      state.readerPages = filteredPhotos.map(p => ({
+        name: p.filename,
+        rel: p.id.replace(/^photo:/, ''),
+        url: p.image_url || p.cover_url,
+        photoItemId: p.id,
+      }));
+      const foundIdx = filteredPhotos.findIndex(p => p.id === item.id);
+      state.readerIndex = foundIdx >= 0 ? foundIdx : 0;
+      if (state.readerMode !== 'single') state.readerMode = 'single';
+      el.btnSetComicCover.style.display = 'none';
+      el.readerModeGroup.style.display = 'none';
+      el.btnReaderDir.style.display = 'none';
+    }
+
+    syncReaderItemMeta(item);
+    setReaderEditorOpen(Boolean(openEditor));
+    renderReaderView();
+    el.readerModal.classList.add('open');
+    el.readerModal.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeReaderModal() {
+    el.readerModal.classList.remove('open');
+    el.readerModal.setAttribute('aria-hidden', 'true');
+    el.readerSpread.innerHTML = '';
+    el.readerScrollList.innerHTML = '';
+    el.readerScrollList.dataset.loadedId = '';
+    setReaderEditorOpen(false);
+    state.readerItemId = null;
+    state.readerPages = [];
+  }
+
+  async function setCurrentPageAsComicCover() {
+    const item = state.videos.find(x => x.id === state.readerItemId);
+    const page = state.readerPages[state.readerIndex];
+    if (!item || item.media_type !== 'comic' || !page || !page.rel) return;
+    try {
+      const res = await fetch('/api/comic/cover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, cover_rel: page.rel }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '設定封面失敗');
+      item.cover_url = data.cover_url;
+      renderLibrary();
+      showToast(`已將第 ${state.readerIndex + 1} 頁設為封面`);
+    } catch (err) {
+      showToast(`設定失敗：${err.message}`);
+    }
+  }
+
+  function renderReaderEditorTags() {
+    el.rEditTagBox.querySelectorAll('.selected-tag').forEach(n => n.remove());
+    for (const tag of state.readerEditingTags) {
+      const span = document.createElement('span');
+      span.className = 'selected-tag';
+      span.innerHTML = `${escapeHtml(tag)} <button type="button" aria-label="移除標籤">x</button>`;
+      span.querySelector('button').onclick = () => {
+        state.readerEditingTags = state.readerEditingTags.filter(t => t !== tag);
+        renderReaderEditorTags();
+      };
+      el.rEditTagBox.insertBefore(span, el.rEditTagInput);
+    }
+
+    el.rEditTagSuggestions.innerHTML = '';
+    for (const [groupName, tags] of Object.entries(state.tagGroups || {})) {
+      const row = document.createElement('div');
+      row.className = 'tag-group-row';
+      row.innerHTML = `<span class="tag-group-label">${escapeHtml(groupName)}：</span>`;
+      for (const tag of tags) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `suggest-chip ${state.readerEditingTags.includes(tag) ? 'picked' : ''}`;
+        btn.textContent = tag;
+        btn.onclick = () => {
+          if (state.readerEditingTags.includes(tag)) state.readerEditingTags = state.readerEditingTags.filter(t => t !== tag);
+          else state.readerEditingTags.push(tag);
+          renderReaderEditorTags();
+        };
+        row.appendChild(btn);
+      }
+      el.rEditTagSuggestions.appendChild(row);
+    }
+  }
+
+  function addReaderTagFromInput() {
+    const val = el.rEditTagInput.value.trim();
+    if (!val) return;
+    if (!state.readerEditingTags.includes(val)) state.readerEditingTags.push(val);
+    el.rEditTagInput.value = '';
+    renderReaderEditorTags();
+  }
+
+  async function saveReaderEdit() {
+    if (!state.readerItemId) return;
+    addReaderTagFromInput();
+    const payload = {
+      id: state.readerItemId,
+      title: el.rEditTitle.value.trim(),
+      custom_date: el.rEditDate.value.trim(),
+      tags: state.readerEditingTags,
+      description: el.rEditDesc.value,
+    };
+    try {
+      const res = await fetch('/api/video/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '儲存失敗');
+      const item = state.videos.find(x => x.id === state.readerItemId);
+      if (item) {
+        item.title = payload.title || item.default_title;
+        item.date = payload.custom_date || item.file_date;
+        item.tags = [...payload.tags];
+        item.description = payload.description;
+        el.readerTitle.textContent = item.title;
+        el.readerMetaSummary.textContent = formatCardMeta(item);
+      }
+      renderTagBar();
+      renderLibrary();
+      showToast('已儲存至 metadata.json');
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`);
+    }
+  }
+
   // ── Settings Modal & Per-Workspace Tag Group Manager ──
   function openSettingsModal(initialTab = 'display') {
     applyDisplayPrefs();
+    el.toggleEnableImages.checked = Boolean(state.wsSettings && state.wsSettings.enable_images);
+    el.toggleEnableImages.disabled = !state.activeWorkspace;
+    el.enableImagesHint.textContent = state.activeWorkspace
+      ? `目前工作區「${state.activeWorkspace.name}」：開啟後可瀏覽漫畫資料夾與散裝照片（已配對的影片封面會自動排除，不影響其他工作區）。`
+      : '請先選擇工作區再啟用圖片／漫畫瀏覽。';
     renderTagGroupManager();
     switchSettingsTab(initialTab);
     el.settingsModal.classList.add('open');
@@ -3092,6 +3770,7 @@
   }
 
   function resetFilters() {
+    state.mediaTypeFilter = 'all';
     state.selectedFolder = null;
     state.selectedTags.clear();
     state.selectedYear = 'all';
@@ -3099,6 +3778,7 @@
     el.searchInput.value = '';
     el.searchClear.classList.remove('show');
     renderFolderTree();
+    renderMediaTypeBar();
     renderYearFilter();
     renderTagBar();
     renderLibrary();
@@ -3110,10 +3790,12 @@
       const data = await res.json();
       state.workspaces = data.workspaces || [];
       state.activeWorkspace = data.workspace || null;
+      state.wsSettings = data.settings || { enable_images: false };
       state.videos = data.videos || [];
       state.tagGroups = data.tag_groups || {};
       renderWorkspaceDock();
       renderFolderTree();
+      renderMediaTypeBar();
       renderYearFilter();
       renderTagBar();
       renderLibrary();
@@ -3136,6 +3818,40 @@
   el.settingsModal.querySelectorAll('.settings-tab').forEach(btn => {
     btn.onclick = () => switchSettingsTab(btn.dataset.tab);
   });
+  el.toggleEnableImages.onchange = async () => {
+    if (!state.activeWorkspace) return;
+    const nextVal = el.toggleEnableImages.checked;
+    try {
+      const res = await fetch('/api/workspace/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enable_images: nextVal }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '更新設定失敗');
+      state.wsSettings = data.settings || { enable_images: nextVal };
+      state.videos = data.videos || [];
+      state.mediaTypeFilter = 'all';
+      renderFolderTree();
+      renderMediaTypeBar();
+      renderYearFilter();
+      renderTagBar();
+      renderLibrary();
+      showToast(nextVal ? '已開啟此工作區的圖片／漫畫模式' : '已關閉此工作區的圖片／漫畫模式');
+    } catch (err) {
+      el.toggleEnableImages.checked = !nextVal;
+      showToast(`設定失敗：${err.message}`);
+    }
+  };
+
+  el.mediaTypeBar.addEventListener('click', e => {
+    const btn = e.target.closest('[data-mtype]');
+    if (!btn) return;
+    state.mediaTypeFilter = btn.dataset.mtype;
+    renderMediaTypeBar();
+    renderLibrary();
+  });
+
   el.cardStylePresets.addEventListener('click', e => {
     const btn = e.target.closest('.preset-btn');
     if (!btn) return;
@@ -3268,13 +3984,65 @@
   el.btnCancelEdit.onclick = () => setEditorOpen(false);
   el.playerModal.addEventListener('click', e => { if (e.target === el.playerModal) closePlayerModal(); });
 
+  el.btnCloseReader.onclick = closeReaderModal;
+  el.readerModal.addEventListener('click', e => { if (e.target === el.readerModal) closeReaderModal(); });
+  el.btnReaderPrev.onclick = () => readerStep(-1);
+  el.btnReaderNext.onclick = () => readerStep(1);
+  el.readerZoneLeft.onclick = () => readerStep(state.readerDir === 'rtl' ? 1 : -1);
+  el.readerZoneRight.onclick = () => readerStep(state.readerDir === 'rtl' ? -1 : 1);
+  el.readerScrubber.oninput = e => {
+    state.readerIndex = parseInt(e.target.value, 10) || 0;
+    renderReaderView();
+  };
+  el.readerModeGroup.addEventListener('click', e => {
+    const btn = e.target.closest('.speed-btn');
+    if (!btn) return;
+    state.readerMode = btn.dataset.rmode;
+    localStorage.setItem('shrink_reader_mode', state.readerMode);
+    renderReaderView();
+  });
+  el.btnReaderDir.onclick = () => {
+    state.readerDir = state.readerDir === 'rtl' ? 'ltr' : 'rtl';
+    localStorage.setItem('shrink_reader_dir', state.readerDir);
+    renderReaderView();
+  };
+  el.btnSetComicCover.onclick = setCurrentPageAsComicCover;
+  el.btnToggleReaderEditor.onclick = () => setReaderEditorOpen(!state.readerEditorOpen);
+  el.btnCloseReaderEditor.onclick = () => setReaderEditorOpen(false);
+  el.btnCancelReaderEdit.onclick = () => setReaderEditorOpen(false);
+  el.btnSaveReaderEdit.onclick = saveReaderEdit;
+  el.rEditTagInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addReaderTagFromInput(); }
+    else if (e.key === 'Backspace' && !el.rEditTagInput.value && state.readerEditingTags.length > 0) {
+      state.readerEditingTags.pop();
+      renderReaderEditorTags();
+    }
+  });
+
   document.addEventListener('keydown', e => {
     const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
 
     if (e.key === 'Escape') {
-      if (el.playerModal.classList.contains('open')) closePlayerModal();
+      if (el.readerModal.classList.contains('open')) closeReaderModal();
+      else if (el.playerModal.classList.contains('open')) closePlayerModal();
       else if (el.settingsModal.classList.contains('open')) closeSettingsModal();
       else if (el.workspaceModal.classList.contains('open') && state.activeWorkspace) closeWorkspaceModal();
+      return;
+    }
+
+    if (el.readerModal.classList.contains('open')) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveReaderEdit();
+        return;
+      }
+      if (!inTextField && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        const isRtl = state.readerDir === 'rtl';
+        if (e.key === 'ArrowLeft') readerStep(isRtl ? 1 : -1);
+        else readerStep(isRtl ? -1 : 1);
+        return;
+      }
       return;
     }
 

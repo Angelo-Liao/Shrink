@@ -26,13 +26,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.6.0"
 
 MP4_CONTAINER_EXTS = {".mp4", ".mov", ".m4v"}
 QT_EPOCH_OFFSET = 2082844800  # Seconds between 1904-01-01 and 1970-01-01
 ISO_DATE_RE = re.compile(
     rb"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:([+-]\d{2}):?(\d{2})|Z)?"
 )
+NATURAL_SPLIT_RE = re.compile(r"(\d+)")
+
+
+def _natural_sort_key(text: str) -> list[Any]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in NATURAL_SPLIT_RE.split(text)]
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
@@ -441,6 +446,7 @@ class LibraryStore:
             "version": 2,
             "tag_groups": {k: list(v) for k, v in DEFAULT_TAG_GROUPS.items()},
             "workspace_tag_groups": {},
+            "workspace_settings": {},
             "workspaces": {},
         }
 
@@ -461,6 +467,9 @@ class LibraryStore:
             ws_tag_groups = raw.get("workspace_tag_groups")
             if not isinstance(ws_tag_groups, dict):
                 ws_tag_groups = {}
+            ws_settings = raw.get("workspace_settings")
+            if not isinstance(ws_settings, dict):
+                ws_settings = {}
             workspaces = raw.get("workspaces")
             if not isinstance(workspaces, dict):
                 workspaces = {}
@@ -468,10 +477,34 @@ class LibraryStore:
                 "version": 2,
                 "tag_groups": tag_groups,
                 "workspace_tag_groups": ws_tag_groups,
+                "workspace_settings": ws_settings,
                 "workspaces": workspaces,
             }
         except (OSError, json.JSONDecodeError):
             return self._default_metadata()
+
+    def _get_workspace_settings(self, meta: dict[str, Any], ws_key: str) -> dict[str, Any]:
+        ws_map = meta.get("workspace_settings", {})
+        raw = ws_map.get(ws_key) if isinstance(ws_map, dict) else None
+        if not isinstance(raw, dict):
+            raw = {}
+        return {
+            "enable_images": bool(raw.get("enable_images", False)),
+        }
+
+    def update_workspace_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        video_root = self._require_active_root()
+        ws_key = str(video_root)
+        with self._lock:
+            meta = self._load_metadata_unlocked()
+            curr = self._get_workspace_settings(meta, ws_key)
+            if "enable_images" in payload:
+                curr["enable_images"] = bool(payload["enable_images"])
+            meta.setdefault("workspace_settings", {})[ws_key] = curr
+            self._save_metadata_unlocked(meta)
+        result = self.scan_library()
+        result["ok"] = True
+        return result
 
     def _get_workspace_tag_groups(self, meta: dict[str, Any], ws_key: str) -> dict[str, list[str]]:
         ws_map = meta.get("workspace_tag_groups", {})
@@ -559,6 +592,7 @@ class LibraryStore:
                 "needs_workspace": True,
                 "workspace": None,
                 "workspaces": workspaces_list,
+                "settings": {"enable_images": False},
                 "tag_groups": tag_groups,
                 "videos": [],
             }
@@ -567,6 +601,8 @@ class LibraryStore:
         ws_key = str(video_root)
         ws_token = hashlib.sha1(ws_key.encode("utf-8")).hexdigest()[:8]
         ws_tag_groups = self._get_workspace_tag_groups(meta, ws_key)
+        ws_settings = self._get_workspace_settings(meta, ws_key)
+        enable_images = bool(ws_settings.get("enable_images", False))
         videos_meta = meta.get("workspaces", {}).get(ws_key, {})
         if not isinstance(videos_meta, dict):
             videos_meta = {}
@@ -587,15 +623,16 @@ class LibraryStore:
             ]
             video_files = sorted(
                 [p for p in visible_files if p.suffix.lower() in VIDEO_EXTS],
-                key=lambda p: p.name.lower(),
+                key=lambda p: _natural_sort_key(p.name),
             )
-            if not video_files:
-                continue
-
             image_files = sorted(
                 [p for p in visible_files if p.suffix.lower() in IMAGE_EXTS],
-                key=lambda p: p.name.lower(),
+                key=lambda p: _natural_sort_key(p.name),
             )
+            if not video_files and (not enable_images or not image_files):
+                continue
+
+            used_cover_paths: set[Path] = set()
 
             for vf in video_files:
                 try:
@@ -646,6 +683,9 @@ class LibraryStore:
                             elif len(image_files) == 1:
                                 cover_path = image_files[0]
 
+                if cover_path is not None:
+                    used_cover_paths.add(cover_path.resolve())
+
                 default_title = (
                     folder.name if (not is_root and len(video_files) == 1) else vf.stem
                 )
@@ -688,6 +728,7 @@ class LibraryStore:
                 items.append(
                     {
                         "id": rel_id,
+                        "media_type": "video",
                         "title": title,
                         "default_title": default_title,
                         "filename": vf.name,
@@ -709,6 +750,159 @@ class LibraryStore:
                     }
                 )
 
+            if enable_images and image_files:
+                remaining_images = [
+                    img for img in image_files if img.resolve() not in used_cover_paths
+                ]
+                if not is_root and remaining_images:
+                    rel_folder = self._rel_posix(video_root, folder)
+                    comic_id = f"comic:{rel_folder}"
+                    entry_meta = videos_meta.get(comic_id, {})
+                    if not isinstance(entry_meta, dict):
+                        entry_meta = {}
+
+                    pages: list[dict[str, str]] = []
+                    total_bytes = 0
+                    latest_mtime = 0.0
+                    for img in remaining_images:
+                        try:
+                            st = img.stat()
+                        except OSError:
+                            continue
+                        total_bytes += st.st_size
+                        if st.st_mtime > latest_mtime:
+                            latest_mtime = st.st_mtime
+                        rel_img = self._rel_posix(video_root, img)
+                        pages.append({
+                            "name": img.name,
+                            "rel": rel_img,
+                            "url": self._media_url(ws_token, rel_img, st.st_mtime),
+                        })
+
+                    if pages:
+                        file_date = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d")
+                        recorded_at = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        cover_url = pages[0]["url"]
+                        saved_cover = entry_meta.get("cover")
+                        if isinstance(saved_cover, str) and saved_cover:
+                            cand = (video_root / saved_cover).resolve()
+                            if cand.exists() and cand.is_file():
+                                try:
+                                    cand.relative_to(video_root)
+                                    cover_url = self._media_url(ws_token, saved_cover, cand.stat().st_mtime)
+                                except (ValueError, OSError):
+                                    pass
+                        else:
+                            for img in remaining_images:
+                                if img.stem.lower() in ("cover", "thumb", "folder"):
+                                    try:
+                                        rel_c = self._rel_posix(video_root, img)
+                                        cover_url = self._media_url(ws_token, rel_c, img.stat().st_mtime)
+                                    except OSError:
+                                        pass
+                                    break
+
+                        default_title = folder.name
+                        title = (
+                            entry_meta.get("title")
+                            if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                            else default_title
+                        )
+                        custom_date = entry_meta.get("custom_date")
+                        display_date = (
+                            custom_date
+                            if isinstance(custom_date, str) and custom_date.strip()
+                            else file_date
+                        )
+                        tags = entry_meta.get("tags", [])
+                        if not isinstance(tags, list):
+                            tags = []
+                        tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                        items.append(
+                            {
+                                "id": comic_id,
+                                "media_type": "comic",
+                                "title": title,
+                                "default_title": default_title,
+                                "filename": folder.name,
+                                "folder": rel_folder,
+                                "video_url": None,
+                                "cover_url": cover_url,
+                                "has_cover": True,
+                                "page_count": len(pages),
+                                "pages": pages,
+                                "date": display_date,
+                                "file_date": file_date,
+                                "recorded_at": recorded_at,
+                                "recorded_date": file_date,
+                                "recorded_source": "file",
+                                "size_bytes": total_bytes,
+                                "duration": None,
+                                "width": None,
+                                "height": None,
+                                "tags": tags,
+                                "description": str(entry_meta.get("description", "")),
+                            }
+                        )
+                elif is_root and remaining_images:
+                    for img in remaining_images:
+                        try:
+                            st = img.stat()
+                        except OSError:
+                            continue
+                        rel_img = self._rel_posix(video_root, img)
+                        photo_id = f"photo:{rel_img}"
+                        entry_meta = videos_meta.get(photo_id, {})
+                        if not isinstance(entry_meta, dict):
+                            entry_meta = {}
+                        file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                        recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        img_url = self._media_url(ws_token, rel_img, st.st_mtime)
+                        default_title = img.stem
+                        title = (
+                            entry_meta.get("title")
+                            if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                            else default_title
+                        )
+                        custom_date = entry_meta.get("custom_date")
+                        display_date = (
+                            custom_date
+                            if isinstance(custom_date, str) and custom_date.strip()
+                            else file_date
+                        )
+                        tags = entry_meta.get("tags", [])
+                        if not isinstance(tags, list):
+                            tags = []
+                        tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                        items.append(
+                            {
+                                "id": photo_id,
+                                "media_type": "photo",
+                                "title": title,
+                                "default_title": default_title,
+                                "filename": img.name,
+                                "folder": "",
+                                "video_url": None,
+                                "cover_url": img_url,
+                                "image_url": img_url,
+                                "has_cover": True,
+                                "page_count": 1,
+                                "date": display_date,
+                                "file_date": file_date,
+                                "recorded_at": recorded_at,
+                                "recorded_date": file_date,
+                                "recorded_source": "file",
+                                "size_bytes": st.st_size,
+                                "duration": None,
+                                "width": None,
+                                "height": None,
+                                "tags": tags,
+                                "description": str(entry_meta.get("description", "")),
+                            }
+                        )
+
         items.sort(key=lambda x: (x["date"], x["title"].lower()), reverse=True)
         return {
             "ok": True,
@@ -718,6 +912,7 @@ class LibraryStore:
                 "path": ws_key,
             },
             "workspaces": workspaces_list,
+            "settings": ws_settings,
             "tag_groups": ws_tag_groups,
             "videos": items,
         }
@@ -839,6 +1034,31 @@ class LibraryStore:
 
         return self._media_url(ws_token, rel_cover, target.stat().st_mtime)
 
+    def set_comic_cover(self, comic_id: str, cover_rel: str) -> str:
+        video_root = self._require_active_root()
+        ws_key = str(video_root)
+        ws_token = hashlib.sha1(ws_key.encode("utf-8")).hexdigest()[:8]
+        if not comic_id or not cover_rel:
+            raise ValueError("缺少漫畫 id 或封面路徑")
+
+        normalized = posixpath.normpath("/" + cover_rel).lstrip("/")
+        target = (video_root / normalized).resolve()
+        try:
+            target.relative_to(video_root)
+        except ValueError as exc:
+            raise ValueError("無效的封面路徑") from exc
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError("找不到指定的封面圖片")
+
+        with self._lock:
+            meta = self._load_metadata_unlocked()
+            ws_bucket = meta["workspaces"].setdefault(ws_key, {})
+            entry = ws_bucket.setdefault(comic_id, {})
+            entry["cover"] = normalized
+            self._save_metadata_unlocked(meta)
+
+        return self._media_url(ws_token, normalized, target.stat().st_mtime)
+
     def resolve_media_path(self, raw_rel_path: str) -> tuple[Path | None, int]:
         """解析 /media/<rel_path>，回傳 (Path, HTTPStatus)。含路徑穿越防護與 NFC/NFD 容錯。"""
         video_root = self.get_active_root()
@@ -955,6 +1175,19 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/workspace/tag-groups":
                 updated_groups = self.store.update_workspace_tag_groups(body.get("tag_groups"))
                 self._send_json({"ok": True, "tag_groups": updated_groups})
+                return
+
+            if path == "/api/workspace/settings":
+                result = self.store.update_workspace_settings(body)
+                self._send_json(result)
+                return
+
+            if path == "/api/comic/cover":
+                cover_url = self.store.set_comic_cover(
+                    str(body.get("id", "")),
+                    str(body.get("cover_rel", "")),
+                )
+                self._send_json({"ok": True, "cover_url": cover_url})
                 return
 
             if path == "/api/video/update":
