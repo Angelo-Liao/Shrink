@@ -125,8 +125,10 @@ def read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
                 seg_len = struct.unpack(">H", head[pos:pos + 2])[0]
                 if seg_len < 2 or pos + seg_len > limit:
                     break
-                if marker == 0xE1:  # APP1 EXIF
-                    orientation = _read_jpeg_exif_orientation(head[pos + 2:pos + seg_len])
+                if marker == 0xE1:  # APP1 (only update if EXIF, ignore XMP)
+                    app1_data = head[pos + 2:pos + seg_len]
+                    if app1_data.startswith(b"Exif\x00\x00"):
+                        orientation = _read_jpeg_exif_orientation(app1_data)
                 elif marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
                     if pos + 7 <= limit:
                         h, w = struct.unpack(">HH", head[pos + 3:pos + 7])

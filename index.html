@@ -2830,7 +2830,9 @@
       }
     };
 
-    if (!isVideo && v.width && v.height) {
+    if (mt === 'photo') {
+      thumb.style.aspectRatio = '4 / 3';
+    } else if (mt === 'comic' && v.width && v.height) {
       applyAdaptiveRatio(v.width, v.height);
     }
 
@@ -2845,7 +2847,7 @@
       if (!isVideo && (!v.width || !v.height)) {
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
+            if (mt === 'comic') applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
             v.width = img.naturalWidth;
             v.height = img.naturalHeight;
             const m = card.querySelector('.card-meta');
