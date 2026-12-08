@@ -1597,6 +1597,71 @@
     cursor: pointer;
   }
 
+  /* ── Pinned Header Filter Dropdowns ── */
+  .header-filters {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  .dropdown-wrap {
+    position: relative;
+  }
+
+  .dropdown-btn {
+    height: 34px;
+    padding: 0 11px;
+    border: 2px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 2px 2px 0 var(--pixel-shadow);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .dropdown-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .dropdown-btn.has-active {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--border-strong);
+  }
+
+  .dropdown-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 80;
+    min-width: 260px;
+    max-width: 360px;
+    background: var(--surface-elevated);
+    border: 2px solid var(--border-strong);
+    box-shadow: 5px 5px 0 var(--pixel-shadow-strong);
+    padding: 12px;
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dropdown-menu.open { display: flex; }
+
+  .dropdown-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .dropdown-field label {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+  }
+  .dropdown-field .pill-select {
+    width: 100%;
+  }
+
   .reader-editor-pane {
     padding: 16px 18px;
     display: none;
@@ -1743,6 +1808,55 @@
         <button class="search-clear" id="searchClear" title="清除搜尋">x</button>
       </div>
 
+      <div class="header-filters">
+        <select id="mediaTypeSelect" class="pill-select" title="媒體類型篩選" style="display:none;">
+          <option value="all">全部</option>
+          <option value="video">影片</option>
+          <option value="comic">漫畫／圖集</option>
+          <option value="photo">照片</option>
+        </select>
+
+        <div class="dropdown-wrap" id="tagDropdownWrap">
+          <button type="button" class="dropdown-btn" id="btnTagDropdown" title="依標籤篩選">標籤 ▾</button>
+          <div class="dropdown-menu" id="tagDropdownMenu">
+            <div class="tag-bar" id="tagBar" style="min-width:0;"></div>
+          </div>
+        </div>
+
+        <div class="dropdown-wrap" id="sortDropdownWrap">
+          <button type="button" class="dropdown-btn" id="btnSortDropdown" title="年份、分組與排序">篩選／排序 ▾</button>
+          <div class="dropdown-menu" id="sortDropdownMenu" style="min-width:230px;">
+            <div class="dropdown-field">
+              <label for="yearFilterSelect">拍攝年份</label>
+              <select id="yearFilterSelect" class="pill-select" title="依拍攝年份篩選">
+                <option value="all">全部拍攝年份</option>
+              </select>
+            </div>
+            <div class="dropdown-field">
+              <label for="groupBySelect">分組方式</label>
+              <select id="groupBySelect" class="pill-select" title="分組方式">
+                <option value="none">不分組</option>
+                <option value="recorded_month">依拍攝時間（年月）分組</option>
+                <option value="date">依顯示日期（年月）分組</option>
+                <option value="tag">依標籤分組</option>
+              </select>
+            </div>
+            <div class="dropdown-field">
+              <label for="sortBySelect">排序方式</label>
+              <select id="sortBySelect" class="pill-select" title="排序方式">
+                <option value="recorded_desc">拍攝時間（新到舊）</option>
+                <option value="recorded_asc">拍攝時間（舊到新）</option>
+                <option value="date_desc">顯示日期（新到舊）</option>
+                <option value="date_asc">顯示日期（舊到新）</option>
+                <option value="title_asc">標題排序</option>
+                <option value="duration_desc">片長（長到短）</option>
+                <option value="size_desc">檔案大小（大到小）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="header-actions">
         <div class="segmented" role="group" aria-label="版面切換">
           <button class="seg-btn active" id="btnGrid" title="網格模式">
@@ -1789,37 +1903,7 @@
     </header>
 
     <div class="scroll-canvas">
-      <div class="context-crumb" id="contextCrumb"></div>
-      <div class="media-type-bar" id="mediaTypeBar" role="group" aria-label="媒體類型篩選">
-        <button type="button" class="tag-chip active" data-mtype="all">全部</button>
-        <button type="button" class="tag-chip" data-mtype="video">影片</button>
-        <button type="button" class="tag-chip" data-mtype="comic">漫畫／圖集</button>
-        <button type="button" class="tag-chip" data-mtype="photo">照片</button>
-      </div>
-      <section class="toolbar">
-        <div class="tag-bar" id="tagBar"></div>
-        <div class="select-group">
-          <select id="yearFilterSelect" class="pill-select" title="依拍攝年份篩選">
-            <option value="all">全部拍攝年份</option>
-          </select>
-          <select id="groupBySelect" class="pill-select" title="分組方式">
-            <option value="none">不分組</option>
-            <option value="recorded_month">依拍攝時間（年月）分組</option>
-            <option value="date">依顯示日期（年月）分組</option>
-            <option value="tag">依標籤分組</option>
-          </select>
-          <select id="sortBySelect" class="pill-select" title="排序方式">
-            <option value="recorded_desc">拍攝時間（新到舊）</option>
-            <option value="recorded_asc">拍攝時間（舊到新）</option>
-            <option value="date_desc">顯示日期（新到舊）</option>
-            <option value="date_asc">顯示日期（舊到新）</option>
-            <option value="title_asc">標題排序</option>
-            <option value="duration_desc">片長（長到短）</option>
-            <option value="size_desc">檔案大小（大到小）</option>
-          </select>
-        </div>
-      </section>
-
+      <div class="context-crumb" id="contextCrumb" style="margin-bottom:14px;"></div>
       <main id="libraryRoot"></main>
     </div>
   </div>
@@ -2225,7 +2309,13 @@
     themeIcon: document.getElementById('themeIcon'),
     btnSettings: document.getElementById('btnSettings'),
     brandReset: document.getElementById('brandReset'),
-    mediaTypeBar: document.getElementById('mediaTypeBar'),
+    mediaTypeSelect: document.getElementById('mediaTypeSelect'),
+    tagDropdownWrap: document.getElementById('tagDropdownWrap'),
+    btnTagDropdown: document.getElementById('btnTagDropdown'),
+    tagDropdownMenu: document.getElementById('tagDropdownMenu'),
+    sortDropdownWrap: document.getElementById('sortDropdownWrap'),
+    btnSortDropdown: document.getElementById('btnSortDropdown'),
+    sortDropdownMenu: document.getElementById('sortDropdownMenu'),
     tagBar: document.getElementById('tagBar'),
     yearFilterSelect: document.getElementById('yearFilterSelect'),
     groupBySelect: document.getElementById('groupBySelect'),
@@ -2700,11 +2790,27 @@
   }
 
   // ── Filtering & Rendering ──
+  function updateHeaderFilterBadges() {
+    const tagCount = state.selectedTags.size;
+    el.btnTagDropdown.textContent = tagCount > 0 ? `標籤 (${tagCount}) ▾` : '標籤 ▾';
+    el.btnTagDropdown.classList.toggle('has-active', tagCount > 0);
+
+    const hasCustomFilter = state.selectedYear !== 'all' || state.groupBy !== 'none';
+    el.btnSortDropdown.textContent = hasCustomFilter ? '篩選／排序 • ▾' : '篩選／排序 ▾';
+    el.btnSortDropdown.classList.toggle('has-active', hasCustomFilter);
+  }
+
+  function closeHeaderDropdowns() {
+    el.tagDropdownMenu.classList.remove('open');
+    el.sortDropdownMenu.classList.remove('open');
+  }
+
   function renderMediaTypeBar() {
     const enabled = Boolean(state.wsSettings && state.wsSettings.enable_images);
-    el.mediaTypeBar.classList.toggle('show', enabled);
+    el.mediaTypeSelect.style.display = enabled ? 'inline-block' : 'none';
     if (!enabled) {
       state.mediaTypeFilter = 'all';
+      el.mediaTypeSelect.value = 'all';
       return;
     }
     const counts = { all: state.videos.length, video: 0, comic: 0, photo: 0 };
@@ -2713,12 +2819,14 @@
       if (mt in counts) counts[mt]++;
     }
     const labels = { all: '全部', video: '影片', comic: '漫畫／圖集', photo: '照片' };
-    el.mediaTypeBar.querySelectorAll('[data-mtype]').forEach(btn => {
-      const mt = btn.dataset.mtype;
-      btn.style.display = (mt === 'photo' && counts.photo === 0) ? 'none' : 'inline-flex';
-      btn.classList.toggle('active', state.mediaTypeFilter === mt);
-      btn.innerHTML = `${labels[mt]} <span class="tag-count">${counts[mt]}</span>`;
-    });
+    const opts = ['all', 'video', 'comic'];
+    if (counts.photo > 0) opts.push('photo');
+    else if (state.mediaTypeFilter === 'photo') state.mediaTypeFilter = 'all';
+
+    el.mediaTypeSelect.innerHTML = opts
+      .map(mt => `<option value="${mt}">${labels[mt]} (${counts[mt]})</option>`)
+      .join('');
+    el.mediaTypeSelect.value = state.mediaTypeFilter;
   }
 
   function renderYearFilter() {
@@ -2806,6 +2914,7 @@
       };
       el.tagBar.appendChild(chip);
     }
+    updateHeaderFilterBadges();
   }
 
   function createCardElement(v) {
@@ -3860,12 +3969,27 @@
     }
   };
 
-  el.mediaTypeBar.addEventListener('click', e => {
-    const btn = e.target.closest('[data-mtype]');
-    if (!btn) return;
-    state.mediaTypeFilter = btn.dataset.mtype;
-    renderMediaTypeBar();
+  el.mediaTypeSelect.onchange = e => {
+    state.mediaTypeFilter = e.target.value;
     renderLibrary();
+  };
+
+  el.btnTagDropdown.onclick = e => {
+    e.stopPropagation();
+    const willOpen = !el.tagDropdownMenu.classList.contains('open');
+    closeHeaderDropdowns();
+    if (willOpen) el.tagDropdownMenu.classList.add('open');
+  };
+
+  el.btnSortDropdown.onclick = e => {
+    e.stopPropagation();
+    const willOpen = !el.sortDropdownMenu.classList.contains('open');
+    closeHeaderDropdowns();
+    if (willOpen) el.sortDropdownMenu.classList.add('open');
+  };
+
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.dropdown-wrap')) closeHeaderDropdowns();
   });
 
   el.cardStylePresets.addEventListener('click', e => {
@@ -3942,11 +4066,12 @@
     localStorage.setItem('shrink_preview', state.previewMode);
     previewEngine.stop();
   };
-  el.yearFilterSelect.onchange = e => { state.selectedYear = e.target.value; renderLibrary(); };
+  el.yearFilterSelect.onchange = e => { state.selectedYear = e.target.value; updateHeaderFilterBadges(); renderLibrary(); };
   el.groupBySelect.value = state.groupBy;
-  el.groupBySelect.onchange = e => { state.groupBy = e.target.value; localStorage.setItem('shrink_group', state.groupBy); renderLibrary(); };
+  el.groupBySelect.onchange = e => { state.groupBy = e.target.value; localStorage.setItem('shrink_group', state.groupBy); updateHeaderFilterBadges(); renderLibrary(); };
   el.sortBySelect.value = state.sortBy;
   el.sortBySelect.onchange = e => { state.sortBy = e.target.value; localStorage.setItem('shrink_sort', state.sortBy); renderLibrary(); };
+  updateHeaderFilterBadges();
 
   el.searchInput.oninput = e => {
     state.searchQuery = e.target.value;
