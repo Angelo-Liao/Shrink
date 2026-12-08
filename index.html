@@ -588,6 +588,8 @@
     box-shadow: 3px 3px 0 var(--pixel-shadow);
     overflow: hidden;
     cursor: pointer;
+    content-visibility: auto;
+    contain-intrinsic-size: 260px 240px;
     transition: transform 0.1s ease, box-shadow 0.1s ease, border-color 0.1s ease;
   }
 
@@ -1677,7 +1679,7 @@
     <div class="sidebar-brand" id="brandReset" title="回到目前工作區全部影片">
       <div class="brand-top">
         <svg class="px-icon brand-wordmark" viewBox="0 0 31 7" width="124" height="28" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM1 3h3v1h-3zM4 4h1v1h-1zM0 5h1v1h-1zM4 5h1v1h-1zM1 6h3v1h-3zM6 0h1v1h-1zM6 1h1v1h-1zM6 2h4v1h-4zM6 3h1v1h-1zM10 3h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM6 6h1v1h-1zM10 6h1v1h-1zM12 2h1v1h-1zM14 2h2v1h-2zM12 3h2v1h-2zM12 4h1v1h-1zM12 5h1v1h-1zM12 6h1v1h-1zM18 0h1v1h-1zM17 2h2v1h-2zM18 3h1v1h-1zM18 4h1v1h-1zM18 5h1v1h-1zM17 6h3v1h-3zM21 2h4v1h-4zM21 3h1v1h-1zM25 3h1v1h-1zM21 4h1v1h-1zM25 4h1v1h-1zM21 5h1v1h-1zM25 5h1v1h-1zM21 6h1v1h-1zM25 6h1v1h-1zM27 0h1v1h-1zM27 1h1v1h-1zM27 2h1v1h-1zM30 2h1v1h-1zM27 3h1v1h-1zM29 3h1v1h-1zM27 4h2v1h-2zM27 5h1v1h-1zM29 5h1v1h-1zM27 6h1v1h-1zM30 6h1v1h-1z"/></svg>
-        <span class="brand-ver">v0.6.0</span>
+        <span class="brand-ver">v0.6.1</span>
       </div>
       <div class="brand-tagline">一個留給回憶的房間。</div>
       <div class="pixel-frame">
@@ -2815,28 +2817,37 @@
     const thumb = document.createElement('div');
     thumb.className = 'thumb-wrap';
 
-    if (v.cover_url) {
+    const applyAdaptiveRatio = (w, h) => {
+      if (w > 0 && h > 0) {
+        const rawRatio = w / h;
+        let clamped = rawRatio;
+        if (rawRatio < 0.95) clamped = Math.max(0.62, Math.min(0.85, rawRatio));
+        else if (rawRatio > 1.05) clamped = Math.max(1.2, Math.min(1.85, rawRatio));
+        else clamped = 1;
+        thumb.style.aspectRatio = String(clamped);
+      }
+    };
+
+    if (!isVideo && v.width && v.height) {
+      applyAdaptiveRatio(v.width, v.height);
+    }
+
+    const displayCover = v.thumb_url || v.cover_url;
+    if (displayCover) {
       const img = document.createElement('img');
       img.className = 'thumb-img';
-      img.src = v.cover_url;
+      img.src = displayCover;
       img.alt = v.title;
       img.loading = 'lazy';
       img.decoding = 'async';
-      if (!isVideo) {
+      if (!isVideo && (!v.width || !v.height)) {
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const rawRatio = img.naturalWidth / img.naturalHeight;
-            let clamped = rawRatio;
-            if (rawRatio < 0.95) clamped = Math.max(0.62, Math.min(0.85, rawRatio));
-            else if (rawRatio > 1.05) clamped = Math.max(1.2, Math.min(1.85, rawRatio));
-            else clamped = 1;
-            thumb.style.aspectRatio = String(clamped);
-            if (!v.width || !v.height) {
-              v.width = img.naturalWidth;
-              v.height = img.naturalHeight;
-              const m = card.querySelector('.card-meta');
-              if (m) m.textContent = formatCardMeta(v);
-            }
+            applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
+            v.width = img.naturalWidth;
+            v.height = img.naturalHeight;
+            const m = card.querySelector('.card-meta');
+            if (m) m.textContent = formatCardMeta(v);
           }
         };
       }
@@ -3383,9 +3394,9 @@
 
   function preloadReaderNeighbors() {
     const pages = state.readerPages;
-    for (let offset = 1; offset <= 2; offset++) {
+    for (const offset of [1, 2, 3, -1]) {
       const idx = state.readerIndex + offset;
-      if (idx < pages.length && pages[idx] && pages[idx].url) {
+      if (idx >= 0 && idx < pages.length && pages[idx] && pages[idx].url) {
         const pre = new Image();
         pre.src = pages[idx].url;
       }
@@ -3555,6 +3566,7 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || '設定封面失敗');
       item.cover_url = data.cover_url;
+      item.thumb_url = data.cover_url;
       renderLibrary();
       showToast(`已將第 ${state.readerIndex + 1} 頁設為封面`);
     } catch (err) {

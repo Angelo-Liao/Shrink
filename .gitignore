@@ -4,6 +4,7 @@ metadata.json
 *.json.tmp
 *.jpg.tmp
 .shrink_covers/
+.thumb_cache/
 
 # 作業系統與 Python 暫存檔
 .DS_Store

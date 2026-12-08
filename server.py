@@ -26,7 +26,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.6.1"
+HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
+THUMB_MAX_DIM = 560
+THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
 
 MP4_CONTAINER_EXTS = {".mp4", ".mov", ".m4v"}
 QT_EPOCH_OFFSET = 2082844800  # Seconds between 1904-01-01 and 1970-01-01
@@ -38,6 +41,104 @@ NATURAL_SPLIT_RE = re.compile(r"(\d+)")
 
 def _natural_sort_key(text: str) -> list[Any]:
     return [int(tok) if tok.isdigit() else tok.lower() for tok in NATURAL_SPLIT_RE.split(text)]
+
+
+def _read_jpeg_exif_orientation(app1: bytes) -> int:
+    """Parse EXIF orientation tag (1..8) from a JPEG APP1 segment."""
+    if len(app1) < 14 or not app1.startswith(b"Exif\x00\x00"):
+        return 1
+    tiff = app1[6:]
+    if len(tiff) < 8:
+        return 1
+    endian = "<" if tiff[:2] == b"II" else (">" if tiff[:2] == b"MM" else None)
+    if endian is None:
+        return 1
+    ifd_off = struct.unpack(endian + "I", tiff[4:8])[0]
+    if ifd_off + 2 > len(tiff):
+        return 1
+    num_entries = struct.unpack(endian + "H", tiff[ifd_off:ifd_off + 2])[0]
+    pos = ifd_off + 2
+    for _ in range(min(num_entries, 64)):
+        if pos + 12 > len(tiff):
+            break
+        tag = struct.unpack(endian + "H", tiff[pos:pos + 2])[0]
+        if tag == 0x0112:  # Orientation
+            return struct.unpack(endian + "H", tiff[pos + 8:pos + 10])[0]
+        pos += 12
+    return 1
+
+
+def read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
+    """Fast header-only image dimension reader (< 0.1 ms) for JPEG/PNG/GIF/WebP."""
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(65536)
+        if len(head) < 24:
+            return None, None
+
+        # PNG
+        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+            w, h = struct.unpack(">II", head[16:24])
+            return (w, h) if (w > 0 and h > 0) else (None, None)
+
+        # GIF
+        if head[:6] in (b"GIF87a", b"GIF89a"):
+            w, h = struct.unpack("<HH", head[6:10])
+            return (w, h) if (w > 0 and h > 0) else (None, None)
+
+        # WebP
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            chunk = head[12:16]
+            if chunk == b"VP8X" and len(head) >= 30:
+                w = 1 + int.from_bytes(head[24:27], "little")
+                h = 1 + int.from_bytes(head[27:30], "little")
+                return w, h
+            if chunk == b"VP8 " and len(head) >= 30:
+                w = struct.unpack("<H", head[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", head[28:30])[0] & 0x3FFF
+                return (w, h) if (w > 0 and h > 0) else (None, None)
+            if chunk == b"VP8L" and len(head) >= 25:
+                bits = struct.unpack("<I", head[21:25])[0]
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return w, h
+
+        # JPEG (with EXIF Orientation support)
+        if head[:2] == b"\xff\xd8":
+            orientation = 1
+            pos = 2
+            limit = len(head)
+            while pos + 4 <= limit:
+                if head[pos] != 0xFF:
+                    pos += 1
+                    continue
+                while pos < limit and head[pos] == 0xFF:
+                    pos += 1
+                if pos >= limit:
+                    break
+                marker = head[pos]
+                pos += 1
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    continue
+                if pos + 2 > limit:
+                    break
+                seg_len = struct.unpack(">H", head[pos:pos + 2])[0]
+                if seg_len < 2 or pos + seg_len > limit:
+                    break
+                if marker == 0xE1:  # APP1 EXIF
+                    orientation = _read_jpeg_exif_orientation(head[pos + 2:pos + seg_len])
+                elif marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    if pos + 7 <= limit:
+                        h, w = struct.unpack(">HH", head[pos + 3:pos + 7])
+                        if w > 0 and h > 0:
+                            if orientation in (5, 6, 7, 8):
+                                return h, w
+                            return w, h
+                    break
+                pos += seg_len
+        return None, None
+    except OSError:
+        return None, None
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
@@ -313,9 +414,14 @@ class LibraryStore:
         self.app_dir = app_dir.resolve()
         self.config_path = self.app_dir / "shrink_config.json"
         self.metadata_path = self.app_dir / "metadata.json"
+        self.thumb_cache_dir = self.app_dir / ".thumb_cache"
         self._lock = threading.Lock()
         self.active_workspace: Path | None = None
         self._recorded_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
+        self._dim_cache: dict[tuple[str, float, int], tuple[int | None, int | None]] = {}
+        self._thumb_sem = threading.Semaphore(6)
+        self._thumb_inflight: dict[str, threading.Lock] = {}
+        self._thumb_inflight_guard = threading.Lock()
 
         if initial_dir is not None:
             self.select_workspace(str(initial_dir))
@@ -564,6 +670,82 @@ class LibraryStore:
             return f"/media/{encoded}?w={ws_token}&v={int(mtime)}"
         return f"/media/{encoded}?w={ws_token}"
 
+    def _thumb_url(self, ws_token: str, rel_posix: str, mtime: float | None = None) -> str:
+        encoded = urllib.parse.quote(rel_posix, safe="/")
+        if mtime is not None:
+            return f"/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
+        return f"/thumb/{encoded}?w={ws_token}"
+
+    def _get_image_dims_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None]:
+        key = (str(path), stat.st_mtime, stat.st_size)
+        cached = self._dim_cache.get(key)
+        if cached is not None:
+            return cached
+        dims = read_image_dimensions(path)
+        self._dim_cache[key] = dims
+        return dims
+
+    def get_or_create_thumbnail(self, raw_rel_path: str) -> tuple[Path | None, int]:
+        """Return a fast ~25KB cached JPEG thumbnail path (or original if tiny/unsupported)."""
+        target, status_code = self.resolve_media_path(raw_rel_path)
+        if target is None:
+            return None, status_code
+
+        try:
+            stat = target.stat()
+        except OSError:
+            return None, HTTPStatus.NOT_FOUND
+
+        suffix = target.suffix.lower()
+        if not HAS_SIPS or suffix == ".gif" or stat.st_size <= THUMB_SKIP_BYTES:
+            return target, HTTPStatus.OK
+
+        cache_key = hashlib.sha1(
+            f"{target}|{stat.st_mtime_ns}|{stat.st_size}|{THUMB_MAX_DIM}".encode("utf-8")
+        ).hexdigest()[:24]
+        cached_path = self.thumb_cache_dir / f"{cache_key}.jpg"
+        if cached_path.exists():
+            return cached_path, HTTPStatus.OK
+
+        with self._thumb_inflight_guard:
+            key_lock = self._thumb_inflight.get(cache_key)
+            if key_lock is None:
+                key_lock = threading.Lock()
+                self._thumb_inflight[cache_key] = key_lock
+
+        with key_lock:
+            if cached_path.exists():
+                return cached_path, HTTPStatus.OK
+            self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.thumb_cache_dir / f"{cache_key}.{threading.get_ident()}.tmp.jpg"
+            with self._thumb_sem:
+                try:
+                    proc = subprocess.run(
+                        [
+                            "/usr/bin/sips",
+                            "-Z", str(THUMB_MAX_DIM),
+                            "-s", "format", "jpeg",
+                            "-s", "formatOptions", "76",
+                            str(target),
+                            "--out", str(tmp_path),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=15,
+                    )
+                    if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                        os.replace(tmp_path, cached_path)
+                        return cached_path, HTTPStatus.OK
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    if tmp_path.exists():
+                        try:
+                            tmp_path.unlink()
+                        except OSError:
+                            pass
+            return target, HTTPStatus.OK
+
     def _pick_folder_cover(self, images: list[Path], video_stem: str) -> Path | None:
         if not images:
             return None
@@ -717,13 +899,16 @@ class LibraryStore:
                     height = None
 
                 cover_url = None
+                thumb_url = None
                 if cover_path is not None:
                     try:
                         cover_mtime = cover_path.stat().st_mtime
                         cover_rel = self._rel_posix(video_root, cover_path)
                         cover_url = self._media_url(ws_token, cover_rel, cover_mtime)
+                        thumb_url = self._thumb_url(ws_token, cover_rel, cover_mtime)
                     except OSError:
                         cover_url = None
+                        thumb_url = None
 
                 items.append(
                     {
@@ -735,6 +920,7 @@ class LibraryStore:
                         "folder": "" if is_root else self._rel_posix(video_root, folder),
                         "video_url": self._media_url(ws_token, rel_id),
                         "cover_url": cover_url,
+                        "thumb_url": thumb_url,
                         "has_cover": cover_url is not None,
                         "date": display_date,
                         "file_date": file_date,
@@ -782,25 +968,32 @@ class LibraryStore:
                     if pages:
                         file_date = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d")
                         recorded_at = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                        cover_url = pages[0]["url"]
+                        cover_img_path = remaining_images[0]
                         saved_cover = entry_meta.get("cover")
                         if isinstance(saved_cover, str) and saved_cover:
                             cand = (video_root / saved_cover).resolve()
                             if cand.exists() and cand.is_file():
                                 try:
                                     cand.relative_to(video_root)
-                                    cover_url = self._media_url(ws_token, saved_cover, cand.stat().st_mtime)
-                                except (ValueError, OSError):
+                                    cover_img_path = cand
+                                except ValueError:
                                     pass
                         else:
                             for img in remaining_images:
                                 if img.stem.lower() in ("cover", "thumb", "folder"):
-                                    try:
-                                        rel_c = self._rel_posix(video_root, img)
-                                        cover_url = self._media_url(ws_token, rel_c, img.stat().st_mtime)
-                                    except OSError:
-                                        pass
+                                    cover_img_path = img
                                     break
+
+                        try:
+                            cov_st = cover_img_path.stat()
+                            cov_rel = self._rel_posix(video_root, cover_img_path)
+                            cover_url = self._media_url(ws_token, cov_rel, cov_st.st_mtime)
+                            thumb_url = self._thumb_url(ws_token, cov_rel, cov_st.st_mtime)
+                            cov_w, cov_h = self._get_image_dims_cached(cover_img_path, cov_st)
+                        except OSError:
+                            cover_url = pages[0]["url"]
+                            thumb_url = pages[0]["url"]
+                            cov_w, cov_h = None, None
 
                         default_title = folder.name
                         title = (
@@ -829,6 +1022,7 @@ class LibraryStore:
                                 "folder": rel_folder,
                                 "video_url": None,
                                 "cover_url": cover_url,
+                                "thumb_url": thumb_url,
                                 "has_cover": True,
                                 "page_count": len(pages),
                                 "pages": pages,
@@ -839,8 +1033,8 @@ class LibraryStore:
                                 "recorded_source": "file",
                                 "size_bytes": total_bytes,
                                 "duration": None,
-                                "width": None,
-                                "height": None,
+                                "width": cov_w,
+                                "height": cov_h,
                                 "tags": tags,
                                 "description": str(entry_meta.get("description", "")),
                             }
@@ -859,6 +1053,8 @@ class LibraryStore:
                         file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
                         recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
                         img_url = self._media_url(ws_token, rel_img, st.st_mtime)
+                        thumb_url = self._thumb_url(ws_token, rel_img, st.st_mtime)
+                        img_w, img_h = self._get_image_dims_cached(img, st)
                         default_title = img.stem
                         title = (
                             entry_meta.get("title")
@@ -886,6 +1082,7 @@ class LibraryStore:
                                 "folder": "",
                                 "video_url": None,
                                 "cover_url": img_url,
+                                "thumb_url": thumb_url,
                                 "image_url": img_url,
                                 "has_cover": True,
                                 "page_count": 1,
@@ -896,8 +1093,8 @@ class LibraryStore:
                                 "recorded_source": "file",
                                 "size_bytes": st.st_size,
                                 "duration": None,
-                                "width": None,
-                                "height": None,
+                                "width": img_w,
+                                "height": img_h,
                                 "tags": tags,
                                 "description": str(entry_meta.get("description", "")),
                             }
@@ -1057,7 +1254,7 @@ class LibraryStore:
             entry["cover"] = normalized
             self._save_metadata_unlocked(meta)
 
-        return self._media_url(ws_token, normalized, target.stat().st_mtime)
+        return self._thumb_url(ws_token, normalized, target.stat().st_mtime)
 
     def resolve_media_path(self, raw_rel_path: str) -> tuple[Path | None, int]:
         """解析 /media/<rel_path>，回傳 (Path, HTTPStatus)。含路徑穿越防護與 NFC/NFD 容錯。"""
@@ -1089,6 +1286,7 @@ class LibraryStore:
 
 
 class ShrinkRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     store: LibraryStore
     index_path: Path
 
@@ -1121,6 +1319,9 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/media/"):
             self._serve_media(parsed.path[len("/media/"):], head_only=True)
             return
+        if parsed.path.startswith("/thumb/"):
+            self._serve_thumb(parsed.path[len("/thumb/"):], head_only=True)
+            return
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_GET(self) -> None:
@@ -1143,6 +1344,10 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/library":
             self._send_json(self.store.scan_library())
+            return
+
+        if path.startswith("/thumb/"):
+            self._serve_thumb(path[len("/thumb/"):], head_only=False)
             return
 
         if path.startswith("/media/"):
@@ -1218,6 +1423,30 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": f"找不到端點：{path}"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+    def _serve_thumb(self, raw_rel_path: str, head_only: bool = False) -> None:
+        target, status_code = self.store.get_or_create_thumbnail(raw_rel_path)
+        if target is None:
+            self.send_error(status_code)
+            return
+        try:
+            data = target.read_bytes()
+        except OSError:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        mime_type, _ = mimetypes.guess_type(str(target))
+        if not mime_type:
+            mime_type = EXTRA_MIME_TYPES.get(target.suffix.lower(), "image/jpeg")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
     def _serve_media(self, raw_rel_path: str, head_only: bool = False) -> None:
         target, status_code = self.store.resolve_media_path(raw_rel_path)
