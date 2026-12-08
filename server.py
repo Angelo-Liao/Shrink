@@ -21,15 +21,17 @@ import threading
 import unicodedata
 import urllib.parse
 import webbrowser
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.7.0"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
+CBZ_EXTS = {".cbz"}
 
 MP4_CONTAINER_EXTS = {".mp4", ".mov", ".m4v"}
 QT_EPOCH_OFFSET = 2082844800  # Seconds between 1904-01-01 and 1970-01-01
@@ -421,6 +423,7 @@ class LibraryStore:
         self.active_workspace: Path | None = None
         self._recorded_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
         self._dim_cache: dict[tuple[str, float, int], tuple[int | None, int | None]] = {}
+        self._cbz_cache: dict[tuple[str, int, int], list[str]] = {}
         self._thumb_sem = threading.Semaphore(6)
         self._thumb_inflight: dict[str, threading.Lock] = {}
         self._thumb_inflight_guard = threading.Lock()
@@ -598,6 +601,7 @@ class LibraryStore:
             raw = {}
         return {
             "enable_images": bool(raw.get("enable_images", False)),
+            "enable_cbz": bool(raw.get("enable_cbz", False)),
         }
 
     def update_workspace_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -608,6 +612,8 @@ class LibraryStore:
             curr = self._get_workspace_settings(meta, ws_key)
             if "enable_images" in payload:
                 curr["enable_images"] = bool(payload["enable_images"])
+            if "enable_cbz" in payload:
+                curr["enable_cbz"] = bool(payload["enable_cbz"])
             meta.setdefault("workspace_settings", {})[ws_key] = curr
             self._save_metadata_unlocked(meta)
         result = self.scan_library()
@@ -677,6 +683,132 @@ class LibraryStore:
         if mtime is not None:
             return f"/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
         return f"/thumb/{encoded}?w={ws_token}"
+
+    def _cbz_page_url(self, ws_token: str, rel_cbz: str, inner_name: str, mtime: float) -> str:
+        enc_cbz = urllib.parse.quote(rel_cbz, safe="/")
+        enc_p = urllib.parse.quote(inner_name, safe="")
+        return f"/cbz/{enc_cbz}?w={ws_token}&v={int(mtime)}&p={enc_p}"
+
+    def _cbz_thumb_url(self, ws_token: str, rel_cbz: str, inner_name: str, mtime: float) -> str:
+        enc_cbz = urllib.parse.quote(rel_cbz, safe="/")
+        enc_p = urllib.parse.quote(inner_name, safe="")
+        return f"/cbz-thumb/{enc_cbz}?w={ws_token}&v={int(mtime)}&p={enc_p}"
+
+    def _list_cbz_pages_cached(self, cbz_path: Path, stat: os.stat_result) -> list[str]:
+        key = (str(cbz_path), stat.st_mtime_ns, stat.st_size)
+        cached = self._cbz_cache.get(key)
+        if cached is not None:
+            return cached
+        pages: list[str] = []
+        try:
+            with zipfile.ZipFile(cbz_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    name = info.filename
+                    if name.startswith("__MACOSX/"):
+                        continue
+                    base = posixpath.basename(name)
+                    if not base or base.startswith(".") or base.startswith("._"):
+                        continue
+                    ext = posixpath.splitext(base)[1].lower()
+                    if ext in IMAGE_EXTS:
+                        pages.append(name)
+        except (OSError, zipfile.BadZipFile):
+            pages = []
+        pages.sort(key=_natural_sort_key)
+        self._cbz_cache[key] = pages
+        return pages
+
+    def read_cbz_page(self, raw_rel_cbz: str, inner_name: str) -> tuple[bytes | None, str, int]:
+        """Read a single image entry from a .cbz archive without extracting to disk."""
+        target, status_code = self.resolve_media_path(raw_rel_cbz)
+        if target is None or target.suffix.lower() not in CBZ_EXTS:
+            return None, "application/octet-stream", status_code if target is None else HTTPStatus.NOT_FOUND
+        if not inner_name:
+            return None, "application/octet-stream", HTTPStatus.BAD_REQUEST
+        try:
+            with zipfile.ZipFile(target, "r") as zf:
+                data = zf.read(inner_name)
+        except (KeyError, OSError, zipfile.BadZipFile):
+            return None, "application/octet-stream", HTTPStatus.NOT_FOUND
+        ext = posixpath.splitext(inner_name)[1].lower()
+        mime = EXTRA_MIME_TYPES.get(ext) or mimetypes.guess_type(inner_name)[0] or "image/jpeg"
+        return data, mime, HTTPStatus.OK
+
+    def get_or_create_cbz_thumbnail(self, raw_rel_cbz: str, inner_name: str) -> tuple[bytes | None, str, int]:
+        """Return a fast SSD-cached ~25KB JPEG thumbnail for a page inside a .cbz archive."""
+        target, status_code = self.resolve_media_path(raw_rel_cbz)
+        if target is None or target.suffix.lower() not in CBZ_EXTS:
+            return None, "image/jpeg", status_code if target is None else HTTPStatus.NOT_FOUND
+        try:
+            stat = target.stat()
+        except OSError:
+            return None, "image/jpeg", HTTPStatus.NOT_FOUND
+
+        cache_key = hashlib.sha1(
+            f"cbz|{target}|{stat.st_mtime_ns}|{stat.st_size}|{inner_name}|{THUMB_MAX_DIM}".encode("utf-8")
+        ).hexdigest()[:24]
+        cached_path = self.thumb_cache_dir / f"{cache_key}.jpg"
+        if cached_path.exists():
+            try:
+                return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+            except OSError:
+                pass
+
+        raw_bytes, mime, code = self.read_cbz_page(raw_rel_cbz, inner_name)
+        if raw_bytes is None:
+            return None, mime, code
+
+        ext = posixpath.splitext(inner_name)[1].lower()
+        if not HAS_SIPS or ext == ".gif" or len(raw_bytes) <= THUMB_SKIP_BYTES:
+            return raw_bytes, mime, HTTPStatus.OK
+
+        with self._thumb_inflight_guard:
+            key_lock = self._thumb_inflight.get(cache_key)
+            if key_lock is None:
+                key_lock = threading.Lock()
+                self._thumb_inflight[cache_key] = key_lock
+
+        with key_lock:
+            if cached_path.exists():
+                try:
+                    return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+                except OSError:
+                    pass
+            self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+            tid = threading.get_ident()
+            src_tmp = self.thumb_cache_dir / f"{cache_key}.{tid}.src{ext or '.jpg'}"
+            out_tmp = self.thumb_cache_dir / f"{cache_key}.{tid}.out.jpg"
+            try:
+                src_tmp.write_bytes(raw_bytes)
+                with self._thumb_sem:
+                    proc = subprocess.run(
+                        [
+                            "/usr/bin/sips",
+                            "-Z", str(THUMB_MAX_DIM),
+                            "-s", "format", "jpeg",
+                            "-s", "formatOptions", "76",
+                            str(src_tmp),
+                            "--out", str(out_tmp),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=15,
+                    )
+                if proc.returncode == 0 and out_tmp.exists() and out_tmp.stat().st_size > 0:
+                    os.replace(out_tmp, cached_path)
+                    return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                for p in (src_tmp, out_tmp):
+                    if p.exists():
+                        try:
+                            p.unlink()
+                        except OSError:
+                            pass
+        return raw_bytes, mime, HTTPStatus.OK
 
     def _get_image_dims_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None]:
         key = (str(path), stat.st_mtime, stat.st_size)
@@ -776,7 +908,7 @@ class LibraryStore:
                 "needs_workspace": True,
                 "workspace": None,
                 "workspaces": workspaces_list,
-                "settings": {"enable_images": False},
+                "settings": {"enable_images": False, "enable_cbz": False},
                 "tag_groups": tag_groups,
                 "videos": [],
             }
@@ -787,6 +919,7 @@ class LibraryStore:
         ws_tag_groups = self._get_workspace_tag_groups(meta, ws_key)
         ws_settings = self._get_workspace_settings(meta, ws_key)
         enable_images = bool(ws_settings.get("enable_images", False))
+        enable_cbz = bool(ws_settings.get("enable_cbz", False))
         videos_meta = meta.get("workspaces", {}).get(ws_key, {})
         if not isinstance(videos_meta, dict):
             videos_meta = {}
@@ -813,7 +946,11 @@ class LibraryStore:
                 [p for p in visible_files if p.suffix.lower() in IMAGE_EXTS],
                 key=lambda p: _natural_sort_key(p.name),
             )
-            if not video_files and (not enable_images or not image_files):
+            cbz_files = sorted(
+                [p for p in visible_files if p.suffix.lower() in CBZ_EXTS],
+                key=lambda p: _natural_sort_key(p.name),
+            )
+            if not video_files and (not enable_images or not image_files) and (not enable_cbz or not cbz_files):
                 continue
 
             used_cover_paths: set[Path] = set()
@@ -1102,6 +1239,89 @@ class LibraryStore:
                             }
                         )
 
+            if enable_cbz and cbz_files:
+                for cbz_path in cbz_files:
+                    try:
+                        st = cbz_path.stat()
+                    except OSError:
+                        continue
+                    inner_pages = self._list_cbz_pages_cached(cbz_path, st)
+                    if not inner_pages:
+                        continue
+                    rel_cbz = self._rel_posix(video_root, cbz_path)
+                    cbz_id = f"cbz:{rel_cbz}"
+                    entry_meta = videos_meta.get(cbz_id, {})
+                    if not isinstance(entry_meta, dict):
+                        entry_meta = {}
+
+                    pages = [
+                        {
+                            "name": posixpath.basename(inner),
+                            "rel": inner,
+                            "url": self._cbz_page_url(ws_token, rel_cbz, inner, st.st_mtime),
+                        }
+                        for inner in inner_pages
+                    ]
+
+                    cover_inner = inner_pages[0]
+                    saved_cover = entry_meta.get("cover")
+                    if isinstance(saved_cover, str) and saved_cover in inner_pages:
+                        cover_inner = saved_cover
+                    else:
+                        for inner in inner_pages:
+                            stem = posixpath.splitext(posixpath.basename(inner))[0].lower()
+                            if stem in ("cover", "thumb", "folder"):
+                                cover_inner = inner
+                                break
+
+                    file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                    recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    default_title = cbz_path.stem
+                    title = (
+                        entry_meta.get("title")
+                        if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                        else default_title
+                    )
+                    custom_date = entry_meta.get("custom_date")
+                    display_date = (
+                        custom_date
+                        if isinstance(custom_date, str) and custom_date.strip()
+                        else file_date
+                    )
+                    tags = entry_meta.get("tags", [])
+                    if not isinstance(tags, list):
+                        tags = []
+                    tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                    items.append(
+                        {
+                            "id": cbz_id,
+                            "media_type": "comic",
+                            "is_cbz": True,
+                            "title": title,
+                            "default_title": default_title,
+                            "filename": cbz_path.name,
+                            "folder": "" if is_root else self._rel_posix(video_root, folder),
+                            "video_url": None,
+                            "cover_url": self._cbz_page_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
+                            "thumb_url": self._cbz_thumb_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
+                            "has_cover": True,
+                            "page_count": len(pages),
+                            "pages": pages,
+                            "date": display_date,
+                            "file_date": file_date,
+                            "recorded_at": recorded_at,
+                            "recorded_date": file_date,
+                            "recorded_source": "file",
+                            "size_bytes": st.st_size,
+                            "duration": None,
+                            "width": None,
+                            "height": None,
+                            "tags": tags,
+                            "description": str(entry_meta.get("description", "")),
+                        }
+                    )
+
         items.sort(key=lambda x: (x["date"], x["title"].lower()), reverse=True)
         return {
             "ok": True,
@@ -1240,6 +1460,23 @@ class LibraryStore:
         if not comic_id or not cover_rel:
             raise ValueError("缺少漫畫 id 或封面路徑")
 
+        if comic_id.startswith("cbz:"):
+            rel_cbz = comic_id[len("cbz:"):]
+            target, status = self.resolve_media_path(rel_cbz)
+            if target is None or status != HTTPStatus.OK:
+                raise FileNotFoundError("找不到指定的 CBZ 檔案")
+            st = target.stat()
+            inner_pages = self._list_cbz_pages_cached(target, st)
+            if cover_rel not in inner_pages:
+                raise FileNotFoundError("CBZ 內找不到指定的封面頁面")
+            with self._lock:
+                meta = self._load_metadata_unlocked()
+                ws_bucket = meta["workspaces"].setdefault(ws_key, {})
+                entry = ws_bucket.setdefault(comic_id, {})
+                entry["cover"] = cover_rel
+                self._save_metadata_unlocked(meta)
+            return self._cbz_thumb_url(ws_token, rel_cbz, cover_rel, st.st_mtime)
+
         normalized = posixpath.normpath("/" + cover_rel).lstrip("/")
         target = (video_root / normalized).resolve()
         try:
@@ -1324,6 +1561,12 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         if parsed.path.startswith("/thumb/"):
             self._serve_thumb(parsed.path[len("/thumb/"):], head_only=True)
             return
+        if parsed.path.startswith("/cbz-thumb/"):
+            self._serve_cbz(parsed.path[len("/cbz-thumb/"):], parsed.query, thumb=True, head_only=True)
+            return
+        if parsed.path.startswith("/cbz/"):
+            self._serve_cbz(parsed.path[len("/cbz/"):], parsed.query, thumb=False, head_only=True)
+            return
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_GET(self) -> None:
@@ -1346,6 +1589,14 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/library":
             self._send_json(self.store.scan_library())
+            return
+
+        if path.startswith("/cbz-thumb/"):
+            self._serve_cbz(path[len("/cbz-thumb/"):], parsed.query, thumb=True, head_only=False)
+            return
+
+        if path.startswith("/cbz/"):
+            self._serve_cbz(path[len("/cbz/"):], parsed.query, thumb=False, head_only=False)
             return
 
         if path.startswith("/thumb/"):
@@ -1425,6 +1676,31 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": f"找不到端點：{path}"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:
             self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+
+    def _serve_cbz(self, raw_rel_cbz: str, query: str, thumb: bool = False, head_only: bool = False) -> None:
+        qs = urllib.parse.parse_qs(query)
+        inner_list = qs.get("p")
+        if not inner_list or not inner_list[0]:
+            self.send_error(HTTPStatus.BAD_REQUEST)
+            return
+        inner_name = inner_list[0]
+        if thumb:
+            data, mime_type, status_code = self.store.get_or_create_cbz_thumbnail(raw_rel_cbz, inner_name)
+        else:
+            data, mime_type, status_code = self.store.read_cbz_page(raw_rel_cbz, inner_name)
+        if data is None:
+            self.send_error(status_code)
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", mime_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
 
     def _serve_thumb(self, raw_rel_path: str, head_only: bool = False) -> None:
         target, status_code = self.store.get_or_create_thumbnail(raw_rel_path)
