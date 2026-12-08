@@ -1541,7 +1541,7 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    width: 36%;
+    width: 33%;
     z-index: 4;
     cursor: pointer;
     display: flex;
@@ -1552,8 +1552,65 @@
   .reader-nav-zone:hover { opacity: 1; }
   .reader-nav-zone.left { left: 0; justify-content: flex-start; padding-left: 14px; }
   .reader-nav-zone.right { right: 0; justify-content: flex-end; padding-right: 14px; }
+
+  .reader-center-zone {
+    display: none;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 33%;
+    width: 34%;
+    z-index: 4;
+    cursor: pointer;
+  }
+
   .reader-stage.mode-scroll .reader-nav-zone,
-  .reader-stage.is-zoomed .reader-nav-zone { display: none; }
+  .reader-stage.is-zoomed .reader-nav-zone,
+  .reader-stage.is-zoomed .reader-center-zone { display: none; }
+
+  /* Fullscreen 3-Zone Semi-Transparent Dashed Guide */
+  .reader-fs-guide {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    display: none;
+    grid-template-columns: 1fr 1fr 1fr;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  .reader-fs-guide.visible {
+    display: grid;
+    opacity: 1;
+  }
+  .reader-fs-guide-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: rgba(14, 18, 30, 0.42);
+    border: 2px dashed rgba(255, 255, 255, 0.48);
+    color: #F6EFE6;
+    text-align: center;
+    padding: 16px;
+  }
+  .reader-fs-guide-col.mid {
+    background: rgba(14, 18, 30, 0.28);
+    border-left: none;
+    border-right: none;
+  }
+  .reader-fs-guide-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+  }
+  .reader-fs-guide-sub {
+    font-size: 12.5px;
+    color: rgba(246, 239, 230, 0.82);
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+  }
 
   .reader-stage.is-zoomed { cursor: grab; }
   .reader-stage.is-zoomed.dragging { cursor: grabbing; }
@@ -1685,9 +1742,54 @@
     border-radius: 0 !important;
     box-shadow: none !important;
   }
+  .reader-modal:fullscreen .reader-pane,
+  .reader-modal:-webkit-full-screen .reader-pane {
+    position: relative;
+    background: #0D1018;
+  }
   .reader-modal:fullscreen .reader-stage,
   .reader-modal:-webkit-full-screen .reader-stage {
     margin: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .reader-modal:fullscreen .reader-center-zone,
+  .reader-modal:-webkit-full-screen .reader-center-zone {
+    display: block;
+  }
+  .reader-modal:fullscreen .player-top,
+  .reader-modal:-webkit-full-screen .player-top {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--surface-elevated) 92%, transparent);
+    transform: translateY(-105%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.2s ease, opacity 0.2s ease;
+  }
+  .reader-modal:fullscreen .reader-bar,
+  .reader-modal:-webkit-full-screen .reader-bar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--surface-elevated) 92%, transparent);
+    transform: translateY(105%);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.2s ease, opacity 0.2s ease;
+  }
+  .reader-modal:fullscreen.fs-hud-open .player-top,
+  .reader-modal:-webkit-full-screen.fs-hud-open .player-top,
+  .reader-modal:fullscreen.fs-hud-open .reader-bar,
+  .reader-modal:-webkit-full-screen.fs-hud-open .reader-bar {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .fullscreen-btn {
@@ -2105,10 +2207,25 @@
         <div class="reader-nav-zone left" id="readerZoneLeft" title="上一頁 / 下一頁">
           <span class="reader-nav-pill">&lt;</span>
         </div>
+        <div class="reader-center-zone" id="readerZoneCenter" title="點擊中央顯示／隱藏上下工具列"></div>
         <div class="reader-spread" id="readerSpread"></div>
         <div class="reader-scroll-list" id="readerScrollList" style="display:none;"></div>
         <div class="reader-nav-zone right" id="readerZoneRight" title="下一頁 / 上一頁">
           <span class="reader-nav-pill">&gt;</span>
+        </div>
+        <div class="reader-fs-guide" id="readerFsGuide" aria-hidden="true">
+          <div class="reader-fs-guide-col">
+            <div class="reader-fs-guide-title" id="fsGuideLeftTitle">← 上一頁</div>
+            <div class="reader-fs-guide-sub">點擊畫面左側</div>
+          </div>
+          <div class="reader-fs-guide-col mid">
+            <div class="reader-fs-guide-title">工具列選單</div>
+            <div class="reader-fs-guide-sub">點擊中央顯示／收起上下欄</div>
+          </div>
+          <div class="reader-fs-guide-col">
+            <div class="reader-fs-guide-title" id="fsGuideRightTitle">下一頁 →</div>
+            <div class="reader-fs-guide-sub">點擊畫面右側</div>
+          </div>
         </div>
       </div>
 
@@ -2466,7 +2583,11 @@
     btnCloseReader: document.getElementById('btnCloseReader'),
     readerStage: document.getElementById('readerStage'),
     readerZoneLeft: document.getElementById('readerZoneLeft'),
+    readerZoneCenter: document.getElementById('readerZoneCenter'),
     readerZoneRight: document.getElementById('readerZoneRight'),
+    readerFsGuide: document.getElementById('readerFsGuide'),
+    fsGuideLeftTitle: document.getElementById('fsGuideLeftTitle'),
+    fsGuideRightTitle: document.getElementById('fsGuideRightTitle'),
     readerSpread: document.getElementById('readerSpread'),
     readerScrollList: document.getElementById('readerScrollList'),
     btnReaderPrev: document.getElementById('btnReaderPrev'),
@@ -3654,10 +3775,33 @@
     return mode === 'spread' ? 'rtl' : 'ltr';
   }
 
+  let fsGuideTimer = null;
+
+  function hideFsGuide() {
+    clearTimeout(fsGuideTimer);
+    if (el.readerFsGuide) el.readerFsGuide.classList.remove('visible');
+  }
+
+  function showFsGuide() {
+    const isRtl = state.readerDir === 'rtl';
+    if (el.fsGuideLeftTitle) el.fsGuideLeftTitle.textContent = isRtl ? '← 下一頁' : '← 上一頁';
+    if (el.fsGuideRightTitle) el.fsGuideRightTitle.textContent = isRtl ? '上一頁 →' : '下一頁 →';
+    el.readerFsGuide.classList.add('visible');
+    clearTimeout(fsGuideTimer);
+    fsGuideTimer = setTimeout(hideFsGuide, 2600);
+  }
+
   function updateFullscreenLabel() {
     const isFs = document.fullscreenElement === el.readerModalBox;
     if (el.readerFullscreenLabel) {
       el.readerFullscreenLabel.textContent = isFs ? '退出全螢幕' : '全螢幕';
+    }
+    if (isFs) {
+      el.readerModalBox.classList.remove('fs-hud-open');
+      showFsGuide();
+    } else {
+      el.readerModalBox.classList.remove('fs-hud-open');
+      hideFsGuide();
     }
   }
 
@@ -4365,8 +4509,20 @@
 
   el.btnReaderPrev.onclick = () => readerStep(-1);
   el.btnReaderNext.onclick = () => readerStep(1);
-  el.readerZoneLeft.onclick = () => readerStep(state.readerDir === 'rtl' ? 1 : -1);
-  el.readerZoneRight.onclick = () => readerStep(state.readerDir === 'rtl' ? -1 : 1);
+  el.readerZoneLeft.onclick = () => { hideFsGuide(); readerStep(state.readerDir === 'rtl' ? 1 : -1); };
+  el.readerZoneRight.onclick = () => { hideFsGuide(); readerStep(state.readerDir === 'rtl' ? -1 : 1); };
+  el.readerZoneCenter.onclick = () => {
+    hideFsGuide();
+    if (document.fullscreenElement === el.readerModalBox) {
+      el.readerModalBox.classList.toggle('fs-hud-open');
+    }
+  };
+  el.readerScrollList.addEventListener('click', () => {
+    if (document.fullscreenElement === el.readerModalBox) {
+      hideFsGuide();
+      el.readerModalBox.classList.toggle('fs-hud-open');
+    }
+  });
   el.readerScrubber.oninput = e => {
     state.readerIndex = parseInt(e.target.value, 10) || 0;
     renderReaderView();
