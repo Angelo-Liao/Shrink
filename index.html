@@ -1676,6 +1676,41 @@
     width: 100%;
   }
 
+  .reader-modal:fullscreen,
+  .reader-modal:-webkit-full-screen {
+    width: 100vw !important;
+    height: 100vh !important;
+    max-height: 100vh !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  .reader-modal:fullscreen .reader-stage,
+  .reader-modal:-webkit-full-screen .reader-stage {
+    margin: 0;
+  }
+
+  .fullscreen-btn {
+    height: 30px;
+    padding: 0 11px;
+    border: 2px solid var(--border-strong);
+    background: var(--pine);
+    color: #fff;
+    box-shadow: 2px 2px 0 var(--pixel-shadow);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .fullscreen-btn:hover { filter: brightness(1.1); }
+  body[data-card-style="clean"] .fullscreen-btn {
+    border-radius: 6px;
+    box-shadow: none;
+  }
+
   .reader-editor-pane {
     padding: 16px 18px;
     display: none;
@@ -2056,6 +2091,12 @@
         <div class="player-title" id="readerTitle"></div>
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="brand-ver" id="readerMetaSummary"></span>
+          <button type="button" class="fullscreen-btn" id="btnReaderFullscreen" title="全螢幕閱讀 (F)">
+            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
+              <path fill="currentColor" d="M1 1h4v2H3v2H1V1zm6 0h4v4H9V3H7V1zM1 7h2v2h2v2H1V7zm8 0h2v4H7V9h2V7z"/>
+            </svg>
+            <span id="readerFullscreenLabel">全螢幕</span>
+          </button>
           <button class="close-btn" id="btnCloseReader" title="關閉 (Esc)">X</button>
         </div>
       </div>
@@ -2090,7 +2131,7 @@
             <button type="button" class="speed-btn" data-rmode="spread">雙頁</button>
             <button type="button" class="speed-btn" data-rmode="scroll">捲動</button>
           </div>
-          <button type="button" class="seek-btn" id="btnReaderDir" title="切換閱讀方向">左→右</button>
+          <button type="button" class="seek-btn" id="btnReaderDir" title="切換點擊左右側與方向鍵的翻頁方向">按右下一頁</button>
         </div>
 
         <div class="player-actions-col">
@@ -2172,6 +2213,17 @@
               <input type="checkbox" id="toggleEnableCbz">
               <span class="toggle-track"></span>
             </label>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <span class="setting-title">閱讀器預設翻頁方向</span>
+          </div>
+          <div class="preset-row" id="readerDirPrefPresets">
+            <button type="button" class="preset-btn" data-dirpref="auto">智慧自動（單頁按右、雙頁按左）</button>
+            <button type="button" class="preset-btn" data-dirpref="ltr">統一按右下一頁</button>
+            <button type="button" class="preset-btn" data-dirpref="rtl">統一按左下一頁</button>
           </div>
         </div>
 
@@ -2314,6 +2366,7 @@
     readerPages: [],
     readerIndex: 0,
     readerMode: localStorage.getItem('shrink_reader_mode') || 'single',
+    readerDirPref: localStorage.getItem('shrink_reader_dir_pref') || 'auto',
     readerDir: localStorage.getItem('shrink_reader_dir') || 'ltr',
     readerZoom: 1,
     readerPanX: 0,
@@ -2362,6 +2415,7 @@
     enableImagesHint: document.getElementById('enableImagesHint'),
     toggleEnableCbz: document.getElementById('toggleEnableCbz'),
     enableCbzHint: document.getElementById('enableCbzHint'),
+    readerDirPrefPresets: document.getElementById('readerDirPrefPresets'),
     cardStylePresets: document.getElementById('cardStylePresets'),
     gridWidthRange: document.getElementById('gridWidthRange'),
     gridWidthLabel: document.getElementById('gridWidthLabel'),
@@ -2407,6 +2461,8 @@
     readerModalBox: document.getElementById('readerModalBox'),
     readerTitle: document.getElementById('readerTitle'),
     readerMetaSummary: document.getElementById('readerMetaSummary'),
+    btnReaderFullscreen: document.getElementById('btnReaderFullscreen'),
+    readerFullscreenLabel: document.getElementById('readerFullscreenLabel'),
     btnCloseReader: document.getElementById('btnCloseReader'),
     readerStage: document.getElementById('readerStage'),
     readerZoneLeft: document.getElementById('readerZoneLeft'),
@@ -2514,6 +2570,11 @@
     localStorage.setItem('shrink_font_scale', String(state.fontScale));
     localStorage.setItem('shrink_card_style', state.cardStyle);
 
+    if (el.readerDirPrefPresets) {
+      el.readerDirPrefPresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.dirpref === state.readerDirPref);
+      });
+    }
     if (el.cardStylePresets) {
       el.cardStylePresets.querySelectorAll('.preset-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.style === state.cardStyle);
@@ -3588,6 +3649,26 @@
     }
   }
 
+  function resolveEffectiveReaderDir(mode) {
+    if (state.readerDirPref === 'ltr' || state.readerDirPref === 'rtl') return state.readerDirPref;
+    return mode === 'spread' ? 'rtl' : 'ltr';
+  }
+
+  function updateFullscreenLabel() {
+    const isFs = document.fullscreenElement === el.readerModalBox;
+    if (el.readerFullscreenLabel) {
+      el.readerFullscreenLabel.textContent = isFs ? '退出全螢幕' : '全螢幕';
+    }
+  }
+
+  function toggleReaderFullscreen() {
+    if (document.fullscreenElement === el.readerModalBox) {
+      document.exitFullscreen().catch(() => {});
+    } else if (el.readerModalBox.requestFullscreen) {
+      el.readerModalBox.requestFullscreen().catch(() => {});
+    }
+  }
+
   function renderReaderView() {
     const pages = state.readerPages;
     const total = pages.length;
@@ -3601,7 +3682,10 @@
     el.readerModeGroup.querySelectorAll('.speed-btn').forEach(b => {
       b.classList.toggle('active', b.dataset.rmode === mode);
     });
-    el.btnReaderDir.textContent = isRtl ? '右→左（日漫）' : '左→右';
+    el.btnReaderDir.textContent = isRtl ? '按左下一頁' : '按右下一頁';
+    el.btnReaderDir.classList.toggle('active', isRtl);
+    el.readerZoneLeft.title = isRtl ? '下一頁 (←)' : '上一頁 (←)';
+    el.readerZoneRight.title = isRtl ? '上一頁 (→)' : '下一頁 (→)';
     el.readerScrubber.max = String(Math.max(0, total - 1));
     el.readerScrubber.value = String(state.readerIndex);
 
@@ -3703,6 +3787,7 @@
     if (item.media_type === 'comic') {
       state.readerPages = item.pages || [];
       state.readerIndex = 0;
+      state.readerDir = resolveEffectiveReaderDir(state.readerMode);
       el.btnSetComicCover.style.display = 'inline-flex';
       el.readerModeGroup.style.display = 'inline-flex';
       el.btnReaderDir.style.display = 'inline-flex';
@@ -3718,9 +3803,10 @@
       const foundIdx = filteredPhotos.findIndex(p => p.id === item.id);
       state.readerIndex = foundIdx >= 0 ? foundIdx : 0;
       if (state.readerMode !== 'single') state.readerMode = 'single';
+      state.readerDir = resolveEffectiveReaderDir('single');
       el.btnSetComicCover.style.display = 'none';
       el.readerModeGroup.style.display = 'none';
-      el.btnReaderDir.style.display = 'none';
+      el.btnReaderDir.style.display = 'inline-flex';
     }
 
     syncReaderItemMeta(item);
@@ -3731,6 +3817,9 @@
   }
 
   function closeReaderModal() {
+    if (document.fullscreenElement === el.readerModalBox) {
+      document.exitFullscreen().catch(() => {});
+    }
     el.readerModal.classList.remove('open');
     el.readerModal.setAttribute('aria-hidden', 'true');
     el.readerSpread.innerHTML = '';
@@ -4087,6 +4176,15 @@
     if (!e.target.closest('.dropdown-wrap')) closeHeaderDropdowns();
   });
 
+  el.readerDirPrefPresets.addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    state.readerDirPref = btn.dataset.dirpref;
+    localStorage.setItem('shrink_reader_dir_pref', state.readerDirPref);
+    state.readerDir = resolveEffectiveReaderDir(state.readerMode);
+    applyDisplayPrefs();
+  });
+
   el.cardStylePresets.addEventListener('click', e => {
     const btn = e.target.closest('.preset-btn');
     if (!btn) return;
@@ -4220,6 +4318,8 @@
   el.btnCancelEdit.onclick = () => setEditorOpen(false);
   el.playerModal.addEventListener('click', e => { if (e.target === el.playerModal) closePlayerModal(); });
 
+  el.btnReaderFullscreen.onclick = toggleReaderFullscreen;
+  document.addEventListener('fullscreenchange', updateFullscreenLabel);
   el.btnCloseReader.onclick = closeReaderModal;
   el.readerModal.addEventListener('click', e => { if (e.target === el.readerModal) closeReaderModal(); });
   el.btnZoomIn.onclick = () => setReaderZoom(state.readerZoom + 0.35);
@@ -4276,6 +4376,7 @@
     if (!btn) return;
     state.readerMode = btn.dataset.rmode;
     localStorage.setItem('shrink_reader_mode', state.readerMode);
+    state.readerDir = resolveEffectiveReaderDir(state.readerMode);
     renderReaderView();
   });
   el.btnReaderDir.onclick = () => {
@@ -4300,6 +4401,7 @@
     const inTextField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
 
     if (e.key === 'Escape') {
+      if (document.fullscreenElement) return;
       if (el.readerModal.classList.contains('open')) closeReaderModal();
       else if (el.playerModal.classList.contains('open')) closePlayerModal();
       else if (el.settingsModal.classList.contains('open')) closeSettingsModal();
@@ -4311,6 +4413,11 @@
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveReaderEdit();
+        return;
+      }
+      if (!inTextField && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleReaderFullscreen();
         return;
       }
       if (!inTextField && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
