@@ -1552,7 +1552,21 @@
   .reader-nav-zone:hover { opacity: 1; }
   .reader-nav-zone.left { left: 0; justify-content: flex-start; padding-left: 14px; }
   .reader-nav-zone.right { right: 0; justify-content: flex-end; padding-right: 14px; }
-  .reader-stage.mode-scroll .reader-nav-zone { display: none; }
+  .reader-stage.mode-scroll .reader-nav-zone,
+  .reader-stage.is-zoomed .reader-nav-zone { display: none; }
+
+  .reader-stage.is-zoomed { cursor: grab; }
+  .reader-stage.is-zoomed.dragging { cursor: grabbing; }
+
+  .reader-spread {
+    transform-origin: center center;
+    will-change: transform;
+  }
+
+  .reader-page-img {
+    -webkit-user-drag: none;
+    user-select: none;
+  }
 
   .reader-nav-pill {
     width: 38px;
@@ -2066,6 +2080,11 @@
         </div>
 
         <div class="player-controls-row">
+          <div class="seek-group" id="readerZoomGroup" title="縮放照片（可用滑鼠滾輪、雙擊或鍵盤 +/-/0）">
+            <button type="button" class="seek-btn" id="btnZoomOut" title="縮小 (-)">-</button>
+            <button type="button" class="seek-btn" id="btnZoomReset" title="還原 100% (0)" style="min-width:46px;">100%</button>
+            <button type="button" class="seek-btn" id="btnZoomIn" title="放大 (+)">+</button>
+          </div>
           <div class="speed-group" id="readerModeGroup">
             <button type="button" class="speed-btn active" data-rmode="single">單頁</button>
             <button type="button" class="speed-btn" data-rmode="spread">雙頁</button>
@@ -2286,6 +2305,12 @@
     readerIndex: 0,
     readerMode: localStorage.getItem('shrink_reader_mode') || 'single',
     readerDir: localStorage.getItem('shrink_reader_dir') || 'ltr',
+    readerZoom: 1,
+    readerPanX: 0,
+    readerPanY: 0,
+    readerDragging: false,
+    readerDragStartX: 0,
+    readerDragStartY: 0,
     readerEditorOpen: false,
     readerEditingTags: [],
   };
@@ -2380,6 +2405,9 @@
     btnReaderNext: document.getElementById('btnReaderNext'),
     readerPageText: document.getElementById('readerPageText'),
     readerScrubber: document.getElementById('readerScrubber'),
+    btnZoomOut: document.getElementById('btnZoomOut'),
+    btnZoomReset: document.getElementById('btnZoomReset'),
+    btnZoomIn: document.getElementById('btnZoomIn'),
     readerModeGroup: document.getElementById('readerModeGroup'),
     btnReaderDir: document.getElementById('btnReaderDir'),
     btnSetComicCover: document.getElementById('btnSetComicCover'),
@@ -3498,6 +3526,38 @@
   }
 
   // ── Comic & Photo Reader Modal ──
+  function applyReaderZoom() {
+    const z = Math.max(1, Math.min(5, state.readerZoom));
+    state.readerZoom = z;
+    if (z <= 1.01) {
+      state.readerZoom = 1;
+      state.readerPanX = 0;
+      state.readerPanY = 0;
+    }
+    el.btnZoomReset.textContent = `${Math.round(state.readerZoom * 100)}%`;
+    el.readerStage.classList.toggle('is-zoomed', state.readerZoom > 1);
+    el.readerSpread.style.transform = state.readerZoom > 1
+      ? `translate(${state.readerPanX}px, ${state.readerPanY}px) scale(${state.readerZoom})`
+      : '';
+    if (state.readerMode === 'scroll') {
+      el.readerScrollList.querySelectorAll('img').forEach(img => {
+        img.style.maxWidth = state.readerZoom > 1 ? `min(${Math.round(880 * state.readerZoom)}px, ${Math.round(100 * state.readerZoom)}%)` : '';
+      });
+    }
+  }
+
+  function resetReaderZoom() {
+    state.readerZoom = 1;
+    state.readerPanX = 0;
+    state.readerPanY = 0;
+    applyReaderZoom();
+  }
+
+  function setReaderZoom(nextZoom) {
+    state.readerZoom = Math.max(1, Math.min(5, Math.round(nextZoom * 100) / 100));
+    applyReaderZoom();
+  }
+
   function setReaderEditorOpen(isOpen) {
     state.readerEditorOpen = isOpen;
     el.readerModalBox.classList.toggle('editing', isOpen);
@@ -3522,6 +3582,7 @@
     if (total === 0) return;
 
     state.readerIndex = Math.max(0, Math.min(total - 1, state.readerIndex));
+    resetReaderZoom();
     const mode = state.readerMode;
     const isRtl = state.readerDir === 'rtl';
 
@@ -4127,6 +4188,47 @@
 
   el.btnCloseReader.onclick = closeReaderModal;
   el.readerModal.addEventListener('click', e => { if (e.target === el.readerModal) closeReaderModal(); });
+  el.btnZoomIn.onclick = () => setReaderZoom(state.readerZoom + 0.35);
+  el.btnZoomOut.onclick = () => setReaderZoom(state.readerZoom - 0.35);
+  el.btnZoomReset.onclick = resetReaderZoom;
+
+  el.readerStage.addEventListener('wheel', e => {
+    if (!el.readerModal.classList.contains('open')) return;
+    if (state.readerMode === 'scroll' && !e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.2 : -0.2;
+    setReaderZoom(state.readerZoom + delta);
+  }, { passive: false });
+
+  el.readerStage.addEventListener('dblclick', e => {
+    if (state.readerMode === 'scroll') return;
+    if (e.target.closest('.reader-nav-pill')) return;
+    if (state.readerZoom > 1) resetReaderZoom();
+    else setReaderZoom(2.5);
+  });
+
+  el.readerStage.addEventListener('mousedown', e => {
+    if (state.readerZoom <= 1 || state.readerMode === 'scroll' || e.button !== 0) return;
+    e.preventDefault();
+    state.readerDragging = true;
+    state.readerDragStartX = e.clientX - state.readerPanX;
+    state.readerDragStartY = e.clientY - state.readerPanY;
+    el.readerStage.classList.add('dragging');
+  });
+
+  window.addEventListener('mousemove', e => {
+    if (!state.readerDragging) return;
+    state.readerPanX = e.clientX - state.readerDragStartX;
+    state.readerPanY = e.clientY - state.readerDragStartY;
+    applyReaderZoom();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!state.readerDragging) return;
+    state.readerDragging = false;
+    el.readerStage.classList.remove('dragging');
+  });
+
   el.btnReaderPrev.onclick = () => readerStep(-1);
   el.btnReaderNext.onclick = () => readerStep(1);
   el.readerZoneLeft.onclick = () => readerStep(state.readerDir === 'rtl' ? 1 : -1);
@@ -4182,6 +4284,21 @@
         const isRtl = state.readerDir === 'rtl';
         if (e.key === 'ArrowLeft') readerStep(isRtl ? 1 : -1);
         else readerStep(isRtl ? -1 : 1);
+        return;
+      }
+      if (!inTextField && (e.key === '+' || e.key === '=')) {
+        e.preventDefault();
+        setReaderZoom(state.readerZoom + 0.35);
+        return;
+      }
+      if (!inTextField && (e.key === '-' || e.key === '_')) {
+        e.preventDefault();
+        setReaderZoom(state.readerZoom - 0.35);
+        return;
+      }
+      if (!inTextField && e.key === '0') {
+        e.preventDefault();
+        resetReaderZoom();
         return;
       }
       return;
