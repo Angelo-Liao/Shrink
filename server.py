@@ -601,6 +601,7 @@ class LibraryStore:
             raw = {}
         return {
             "enable_images": bool(raw.get("enable_images", False)),
+            "group_image_folders": bool(raw.get("group_image_folders", False)),
             "enable_cbz": bool(raw.get("enable_cbz", False)),
         }
 
@@ -612,6 +613,8 @@ class LibraryStore:
             curr = self._get_workspace_settings(meta, ws_key)
             if "enable_images" in payload:
                 curr["enable_images"] = bool(payload["enable_images"])
+            if "group_image_folders" in payload:
+                curr["group_image_folders"] = bool(payload["group_image_folders"])
             if "enable_cbz" in payload:
                 curr["enable_cbz"] = bool(payload["enable_cbz"])
             meta.setdefault("workspace_settings", {})[ws_key] = curr
@@ -908,7 +911,7 @@ class LibraryStore:
                 "needs_workspace": True,
                 "workspace": None,
                 "workspaces": workspaces_list,
-                "settings": {"enable_images": False, "enable_cbz": False},
+                "settings": {"enable_images": False, "group_image_folders": False, "enable_cbz": False},
                 "tag_groups": tag_groups,
                 "videos": [],
             }
@@ -919,6 +922,7 @@ class LibraryStore:
         ws_tag_groups = self._get_workspace_tag_groups(meta, ws_key)
         ws_settings = self._get_workspace_settings(meta, ws_key)
         enable_images = bool(ws_settings.get("enable_images", False))
+        group_image_folders = bool(ws_settings.get("group_image_folders", False))
         enable_cbz = bool(ws_settings.get("enable_cbz", False))
         videos_meta = meta.get("workspaces", {}).get(ws_key, {})
         if not isinstance(videos_meta, dict):
@@ -1079,7 +1083,7 @@ class LibraryStore:
                 remaining_images = [
                     img for img in image_files if img.resolve() not in used_cover_paths
                 ]
-                if not is_root and remaining_images:
+                if not is_root and group_image_folders and remaining_images:
                     rel_folder = self._rel_posix(video_root, folder)
                     comic_id = f"comic:{rel_folder}"
                     entry_meta = videos_meta.get(comic_id, {})
@@ -1178,7 +1182,8 @@ class LibraryStore:
                                 "description": str(entry_meta.get("description", "")),
                             }
                         )
-                elif is_root and remaining_images:
+                elif remaining_images:
+                    rel_folder_str = "" if is_root else self._rel_posix(video_root, folder)
                     for img in remaining_images:
                         try:
                             st = img.stat()
@@ -1218,7 +1223,7 @@ class LibraryStore:
                                 "title": title,
                                 "default_title": default_title,
                                 "filename": img.name,
-                                "folder": "",
+                                "folder": rel_folder_str,
                                 "video_url": None,
                                 "cover_url": img_url,
                                 "thumb_url": thumb_url,

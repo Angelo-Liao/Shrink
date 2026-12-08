@@ -2313,11 +2313,21 @@
         <div class="setting-block">
           <div class="setting-label-row">
             <div>
-              <div class="setting-title">此工作區：啟用圖片／漫畫瀏覽</div>
-              <div class="setting-hint" id="enableImagesHint">開啟後可瀏覽漫畫資料夾與散裝照片（已配對的影片封面會自動排除，不影響其他工作區）。</div>
+              <div class="setting-title">此工作區：啟用圖片／照片瀏覽</div>
+              <div class="setting-hint" id="enableImagesHint">開啟後顯示所有影片與照片（包含子資料夾，已配對的影片封面會自動排除）。</div>
             </div>
             <label class="toggle-switch">
               <input type="checkbox" id="toggleEnableImages">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+          <div class="setting-label-row" style="padding-top:8px;border-top:1px dashed var(--border);">
+            <div>
+              <div class="setting-title">將圖片子資料夾打包為「圖集／漫畫」</div>
+              <div class="setting-hint" id="groupFoldersHint">關閉時展開顯示所有子資料夾照片；開啟後把含圖子資料夾合併為一本本圖集卡片。</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="toggleGroupImageFolders">
               <span class="toggle-track"></span>
             </label>
           </div>
@@ -2458,7 +2468,7 @@
     tagGroups: {},
     workspaces: [],
     activeWorkspace: null,
-    wsSettings: { enable_images: false, enable_cbz: false },
+    wsSettings: { enable_images: false, group_image_folders: false, enable_cbz: false },
     mediaTypeFilter: 'all',
     selectedFolder: null,
     collapsedFolders: new Set(),
@@ -2530,6 +2540,8 @@
     btnCloseSettings: document.getElementById('btnCloseSettings'),
     toggleEnableImages: document.getElementById('toggleEnableImages'),
     enableImagesHint: document.getElementById('enableImagesHint'),
+    toggleGroupImageFolders: document.getElementById('toggleGroupImageFolders'),
+    groupFoldersHint: document.getElementById('groupFoldersHint'),
     toggleEnableCbz: document.getElementById('toggleEnableCbz'),
     enableCbzHint: document.getElementById('enableCbzHint'),
     readerDirPrefPresets: document.getElementById('readerDirPrefPresets'),
@@ -2960,16 +2972,20 @@
     el.folderTree.innerHTML = '';
     const tree = buildFolderTreeModel();
 
+    const hasMixedMedia = Boolean(state.wsSettings && (state.wsSettings.enable_images || state.wsSettings.enable_cbz));
+    const allLabel = hasMixedMedia ? '全部顯示' : '全部影片';
+    const rootLabel = hasMixedMedia ? '根目錄零散項目' : '根目錄零散影片';
+
     const allBtn = document.createElement('button');
     allBtn.className = `tree-item ${state.selectedFolder === null ? 'active' : ''}`;
-    allBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.all}<span class="tree-label">全部影片</span><span class="tree-count">${state.videos.length}</span>`;
+    allBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.all}<span class="tree-label">${allLabel}</span><span class="tree-count">${state.videos.length}</span>`;
     allBtn.onclick = () => { state.selectedFolder = null; renderFolderTree(); renderLibrary(); };
     el.folderTree.appendChild(allBtn);
 
     if (tree.directCount > 0) {
       const rootBtn = document.createElement('button');
       rootBtn.className = `tree-item ${state.selectedFolder === '' ? 'active' : ''}`;
-      rootBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.file}<span class="tree-label">根目錄零散影片</span><span class="tree-count">${tree.directCount}</span>`;
+      rootBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.file}<span class="tree-label">${rootLabel}</span><span class="tree-count">${tree.directCount}</span>`;
       rootBtn.onclick = () => { state.selectedFolder = ''; renderFolderTree(); renderLibrary(); };
       el.folderTree.appendChild(rootBtn);
     }
@@ -3041,7 +3057,9 @@
       if (mt in counts) counts[mt]++;
     }
     const labels = { all: '全部', video: '影片', comic: '漫畫／圖集', photo: '照片' };
-    const opts = ['all', 'video', 'comic'];
+    const opts = ['all', 'video'];
+    if (counts.comic > 0 || state.wsSettings.group_image_folders || state.wsSettings.enable_cbz) opts.push('comic');
+    else if (state.mediaTypeFilter === 'comic') state.mediaTypeFilter = 'all';
     if (counts.photo > 0) opts.push('photo');
     else if (state.mediaTypeFilter === 'photo') state.mediaTypeFilter = 'all';
 
@@ -3282,11 +3300,12 @@
     const list = getFilteredVideos();
     el.videoCountBadge.textContent = `${state.videos.length}`;
 
+    const hasMixedMedia = Boolean(state.wsSettings && (state.wsSettings.enable_images || state.wsSettings.enable_cbz));
     const wsLabel = state.activeWorkspace ? state.activeWorkspace.name : '未選擇工作區';
     const folderLabel = state.selectedFolder === null
-      ? '全部影片'
+      ? (hasMixedMedia ? '全部顯示' : '全部影片')
       : state.selectedFolder === ''
-        ? '根目錄零散影片'
+        ? (hasMixedMedia ? '根目錄零散項目' : '根目錄零散影片')
         : state.selectedFolder;
     el.contextCrumb.innerHTML = `<span>${escapeHtml(wsLabel)}</span> <span>/</span> <strong>${escapeHtml(folderLabel)}</strong> <span class="crumb-count">${list.length}</span>`;
 
@@ -4077,11 +4096,13 @@
     applyDisplayPrefs();
     el.toggleEnableImages.checked = Boolean(state.wsSettings && state.wsSettings.enable_images);
     el.toggleEnableImages.disabled = !state.activeWorkspace;
+    el.toggleGroupImageFolders.checked = Boolean(state.wsSettings && state.wsSettings.group_image_folders);
+    el.toggleGroupImageFolders.disabled = !state.activeWorkspace || !el.toggleEnableImages.checked;
     el.toggleEnableCbz.checked = Boolean(state.wsSettings && state.wsSettings.enable_cbz);
     el.toggleEnableCbz.disabled = !state.activeWorkspace;
     el.enableImagesHint.textContent = state.activeWorkspace
-      ? `目前工作區「${state.activeWorkspace.name}」：開啟後可瀏覽漫畫資料夾與散裝照片（已配對的影片封面會自動排除，不影響其他工作區）。`
-      : '請先選擇工作區再啟用圖片／漫畫瀏覽。';
+      ? `目前工作區「${state.activeWorkspace.name}」：開啟後顯示所有影片與照片（包含子資料夾，已配對的影片封面會自動排除）。`
+      : '請先選擇工作區再啟用圖片／照片瀏覽。';
     el.enableCbzHint.textContent = state.activeWorkspace
       ? `目前工作區「${state.activeWorkspace.name}」：免解壓直接讀取 .cbz 壓縮漫畫，支援雙頁、日漫方向、縮放與指定封面。`
       : '請先選擇工作區再啟用 CBZ 漫畫檔讀取。';
@@ -4281,12 +4302,23 @@
     }
   }
 
-  el.toggleEnableImages.onchange = () => updateWorkspaceToggle(
-    'enable_images',
-    el.toggleEnableImages.checked,
-    el.toggleEnableImages,
-    '已開啟此工作區的圖片／漫畫模式',
-    '已關閉此工作區的圖片／漫畫模式',
+  el.toggleEnableImages.onchange = async () => {
+    await updateWorkspaceToggle(
+      'enable_images',
+      el.toggleEnableImages.checked,
+      el.toggleEnableImages,
+      '已開啟此工作區的圖片／照片瀏覽',
+      '已關閉此工作區的圖片／照片瀏覽',
+    );
+    el.toggleGroupImageFolders.disabled = !state.activeWorkspace || !el.toggleEnableImages.checked;
+  };
+
+  el.toggleGroupImageFolders.onchange = () => updateWorkspaceToggle(
+    'group_image_folders',
+    el.toggleGroupImageFolders.checked,
+    el.toggleGroupImageFolders,
+    '已將圖片子資料夾打包為圖集／漫畫',
+    '已展開顯示所有子資料夾照片',
   );
 
   el.toggleEnableCbz.onchange = () => updateWorkspaceToggle(
