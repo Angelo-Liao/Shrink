@@ -27,11 +27,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
 CBZ_EXTS = {".cbz"}
+SUBTITLE_EXTS = {".ass", ".ssa", ".srt", ".vtt"}
+FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2", ".ttc"}
 
 MP4_CONTAINER_EXTS = {".mp4", ".mov", ".m4v"}
 QT_EPOCH_OFFSET = 2082844800  # Seconds between 1904-01-01 and 1970-01-01
@@ -43,6 +45,191 @@ NATURAL_SPLIT_RE = re.compile(r"(\d+)")
 
 def _natural_sort_key(text: str) -> list[Any]:
     return [int(tok) if tok.isdigit() else tok.lower() for tok in NATURAL_SPLIT_RE.split(text)]
+
+
+def _decode_subtitle_bytes(raw: bytes) -> str:
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    for enc in ("utf-8", "cp950", "gb18030", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _ass_color_to_css(raw_color: str, fallback: str = "#FFFFFF") -> str:
+    s = raw_color.strip().upper()
+    if s.startswith("&H"):
+        s = s[2:]
+    elif s.startswith("H"):
+        s = s[1:]
+    s = s.rstrip("&")
+    if not s:
+        return fallback
+    try:
+        val = int(s, 16)
+    except ValueError:
+        return fallback
+    # ASS format is &HAABBGGRR (AA=00 opaque, FF=transparent)
+    r = val & 0xFF
+    g = (val >> 8) & 0xFF
+    b = (val >> 16) & 0xFF
+    a_byte = (val >> 24) & 0xFF if len(s) > 6 else 0
+    alpha = round(1.0 - (a_byte / 255.0), 3)
+    if alpha >= 0.99:
+        return f"rgb({r},{g},{b})"
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def _parse_ass_time(ts: str) -> float:
+    parts = ts.strip().split(":")
+    if len(parts) != 3:
+        return 0.0
+    try:
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    except ValueError:
+        return 0.0
+
+
+def _parse_srt_time(ts: str) -> float:
+    ts = ts.strip().replace(",", ".")
+    parts = ts.split(":")
+    try:
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+    except ValueError:
+        pass
+    return 0.0
+
+
+ASS_TAG_RE = re.compile(r"\{([^}]*)\}")
+ASS_ALIGN_RE = re.compile(r"\\an(\d)")
+ASS_FN_RE = re.compile(r"\\fn([^\\}]+)")
+
+
+def parse_subtitle_file(path: Path) -> dict[str, Any]:
+    """Parse .ass/.ssa/.srt/.vtt into lightweight structured cues + ASS styles."""
+    text = _decode_subtitle_bytes(path.read_bytes())
+    ext = path.suffix.lower()
+    styles: dict[str, dict[str, Any]] = {}
+    cues: list[dict[str, Any]] = []
+
+    if ext in (".ass", ".ssa"):
+        section = ""
+        style_fields: list[str] = []
+        event_fields: list[str] = []
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(";"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip().lower()
+                continue
+            if section in ("v4+ styles", "v4 styles"):
+                if line.lower().startswith("format:"):
+                    style_fields = [f.strip().lower() for f in line.split(":", 1)[1].split(",")]
+                elif line.lower().startswith("style:") and style_fields:
+                    vals = [v.strip() for v in line.split(":", 1)[1].split(",", len(style_fields) - 1)]
+                    if len(vals) == len(style_fields):
+                        row = dict(zip(style_fields, vals))
+                        name = row.get("name", "Default")
+                        try:
+                            align = int(row.get("alignment", "2"))
+                        except ValueError:
+                            align = 2
+                        styles[name] = {
+                            "font": row.get("fontname", ""),
+                            "color": _ass_color_to_css(row.get("primarycolour", "&H00FFFFFF"), "#FFFFFF"),
+                            "outline": _ass_color_to_css(row.get("outlinecolour", "&H00000000"), "#000000"),
+                            "bold": row.get("bold", "0") not in ("0", "false", "False", ""),
+                            "italic": row.get("italic", "0") not in ("0", "false", "False", ""),
+                            "align": align,
+                        }
+            elif section == "events":
+                if line.lower().startswith("format:"):
+                    event_fields = [f.strip().lower() for f in line.split(":", 1)[1].split(",")]
+                elif line.lower().startswith("dialogue:") and event_fields:
+                    vals = line.split(":", 1)[1].split(",", len(event_fields) - 1)
+                    if len(vals) != len(event_fields):
+                        continue
+                    row = dict(zip(event_fields, vals))
+                    start = _parse_ass_time(row.get("start", "0:00:00.00"))
+                    end = _parse_ass_time(row.get("end", "0:00:00.00"))
+                    if end <= start:
+                        continue
+                    style_name = row.get("style", "Default").strip()
+                    if "furigana" in style_name.lower():
+                        continue
+                    raw_text = row.get("text", "")
+
+                    # Skip ASS vector drawing commands (\p1 ... \p0)
+                    if re.search(r"\\p[1-9]", raw_text):
+                        continue
+
+                    has_abs_pos = ("\\pos(" in raw_text) or ("\\move(" in raw_text)
+                    align_override = None
+                    font_override = None
+                    for m in ASS_TAG_RE.finditer(raw_text):
+                        tag_body = m.group(1)
+                        am = ASS_ALIGN_RE.search(tag_body)
+                        if am:
+                            align_override = int(am.group(1))
+                        fm = ASS_FN_RE.search(tag_body)
+                        if fm:
+                            font_override = fm.group(1).strip()
+
+                    clean = ASS_TAG_RE.sub("", raw_text)
+                    clean = clean.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").strip()
+                    if not clean:
+                        continue
+                    # Skip per-character karaoke/sign explosions with absolute \pos/\move
+                    if has_abs_pos and len(clean) <= 2:
+                        continue
+                    cue: dict[str, Any] = {
+                        "s": round(start, 3),
+                        "e": round(end, 3),
+                        "t": clean,
+                        "st": style_name,
+                    }
+                    if align_override is not None:
+                        cue["a"] = align_override
+                    if font_override:
+                        cue["fn"] = font_override
+                    cues.append(cue)
+    else:
+        # SRT / WebVTT
+        blocks = re.split(r"\r?\n\s*\r?\n", text)
+        for blk in blocks:
+            lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+            if not lines:
+                continue
+            time_idx = -1
+            for i, ln in enumerate(lines):
+                if "-->" in ln:
+                    time_idx = i
+                    break
+            if time_idx < 0:
+                continue
+            t_parts = lines[time_idx].split("-->")
+            if len(t_parts) < 2:
+                continue
+            start = _parse_srt_time(t_parts[0])
+            end = _parse_srt_time(t_parts[1].split()[0])
+            if end <= start:
+                continue
+            body = "\n".join(lines[time_idx + 1:])
+            body = re.sub(r"<[^>]+>", "", body).strip()
+            if body:
+                cues.append({"s": round(start, 3), "e": round(end, 3), "t": body, "st": "Default"})
+
+    cues.sort(key=lambda c: (c["s"], c["e"]))
+    return {"ok": True, "format": ext.lstrip("."), "styles": styles, "cues": cues}
 
 
 def _read_jpeg_exif_orientation(app1: bytes) -> int:
@@ -173,6 +360,15 @@ EXTRA_MIME_TYPES = {
     ".gif": "image/gif",
     ".avif": "image/avif",
     ".bmp": "image/bmp",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttc": "font/collection",
+    ".ass": "text/plain; charset=utf-8",
+    ".ssa": "text/plain; charset=utf-8",
+    ".srt": "text/plain; charset=utf-8",
+    ".vtt": "text/vtt; charset=utf-8",
 }
 for _ext, _mime in EXTRA_MIME_TYPES.items():
     mimetypes.add_type(_mime, _ext)
@@ -424,6 +620,7 @@ class LibraryStore:
         self._recorded_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
         self._dim_cache: dict[tuple[str, float, int], tuple[int | None, int | None]] = {}
         self._cbz_cache: dict[tuple[str, int, int], list[str]] = {}
+        self._sub_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._thumb_sem = threading.Semaphore(6)
         self._thumb_inflight: dict[str, threading.Lock] = {}
         self._thumb_inflight_guard = threading.Lock()
@@ -686,6 +883,28 @@ class LibraryStore:
         if mtime is not None:
             return f"/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
         return f"/thumb/{encoded}?w={ws_token}"
+
+    def _subtitle_url(self, ws_token: str, rel_posix: str, mtime: float) -> str:
+        encoded = urllib.parse.quote(rel_posix, safe="/")
+        return f"/subtitle/{encoded}?w={ws_token}&v={int(mtime)}"
+
+    def get_parsed_subtitle(self, raw_rel_path: str) -> tuple[dict[str, Any] | None, int]:
+        target, status = self.resolve_media_path(raw_rel_path)
+        if target is None:
+            return None, status
+        if target.suffix.lower() not in SUBTITLE_EXTS:
+            return None, HTTPStatus.NOT_FOUND
+        try:
+            st = target.stat()
+        except OSError:
+            return None, HTTPStatus.NOT_FOUND
+        key = (str(target), st.st_mtime_ns, st.st_size)
+        cached = self._sub_cache.get(key)
+        if cached is not None:
+            return cached, HTTPStatus.OK
+        parsed = parse_subtitle_file(target)
+        self._sub_cache[key] = parsed
+        return parsed, HTTPStatus.OK
 
     def _cbz_page_url(self, ws_token: str, rel_cbz: str, inner_name: str, mtime: float) -> str:
         enc_cbz = urllib.parse.quote(rel_cbz, safe="/")
@@ -954,8 +1173,39 @@ class LibraryStore:
                 [p for p in visible_files if p.suffix.lower() in CBZ_EXTS],
                 key=lambda p: _natural_sort_key(p.name),
             )
+            subtitle_files = sorted(
+                [p for p in visible_files if p.suffix.lower() in SUBTITLE_EXTS],
+                key=lambda p: p.name.lower(),
+            )
             if not video_files and (not enable_images or not image_files) and (not enable_cbz or not cbz_files):
                 continue
+
+            # Discover font files in same folder or Fonts/ subfolder (only if folder has videos & subtitles)
+            folder_fonts: list[dict[str, str]] = []
+            if video_files and subtitle_files:
+                font_candidates: list[Path] = [
+                    p for p in visible_files if p.suffix.lower() in FONT_EXTS
+                ]
+                for sub_name in ("Fonts", "fonts", "Font", "font"):
+                    fdir = folder / sub_name
+                    if fdir.exists() and fdir.is_dir():
+                        try:
+                            for fp in sorted(fdir.iterdir(), key=lambda x: x.name.lower()):
+                                if fp.is_file() and not fp.name.startswith(".") and not fp.name.startswith("._") and fp.suffix.lower() in FONT_EXTS:
+                                    font_candidates.append(fp)
+                        except OSError:
+                            pass
+                for fp in font_candidates:
+                    try:
+                        fst = fp.stat()
+                        frel = self._rel_posix(video_root, fp)
+                        folder_fonts.append({
+                            "name": fp.stem,
+                            "filename": fp.name,
+                            "url": self._media_url(ws_token, frel, fst.st_mtime),
+                        })
+                    except OSError:
+                        continue
 
             used_cover_paths: set[Path] = set()
 
@@ -1053,6 +1303,26 @@ class LibraryStore:
                         cover_url = None
                         thumb_url = None
 
+                matched_subs: list[dict[str, str]] = []
+                if subtitle_files:
+                    v_stem_l = vf.stem.lower()
+                    v_prefix_l = v_stem_l + "."
+                    for sf in subtitle_files:
+                        s_stem_l = sf.stem.lower()
+                        if s_stem_l == v_stem_l or s_stem_l.startswith(v_prefix_l):
+                            try:
+                                sst = sf.stat()
+                                srel = self._rel_posix(video_root, sf)
+                                suffix_lbl = sf.stem[len(vf.stem) + 1:] if len(sf.stem) > len(vf.stem) else ""
+                                matched_subs.append({
+                                    "label": suffix_lbl or sf.suffix.lstrip(".").upper(),
+                                    "filename": sf.name,
+                                    "format": sf.suffix.lstrip(".").lower(),
+                                    "url": self._subtitle_url(ws_token, srel, sst.st_mtime),
+                                })
+                            except OSError:
+                                continue
+
                 items.append(
                     {
                         "id": rel_id,
@@ -1065,6 +1335,8 @@ class LibraryStore:
                         "cover_url": cover_url,
                         "thumb_url": thumb_url,
                         "has_cover": cover_url is not None,
+                        "subtitles": matched_subs,
+                        "fonts": folder_fonts if matched_subs else [],
                         "date": display_date,
                         "file_date": file_date,
                         "recorded_at": recorded_at,
@@ -1594,6 +1866,14 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/library":
             self._send_json(self.store.scan_library())
+            return
+
+        if path.startswith("/subtitle/"):
+            data, status = self.store.get_parsed_subtitle(path[len("/subtitle/"):])
+            if data is None:
+                self.send_error(status)
+                return
+            self._send_json(data)
             return
 
         if path.startswith("/cbz-thumb/"):

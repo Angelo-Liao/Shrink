@@ -1013,6 +1013,7 @@
   }
 
   .player-stage {
+    position: relative;
     flex: 1;
     display: flex;
     align-items: center;
@@ -1021,9 +1022,64 @@
     min-height: 280px;
     max-height: 70vh;
     margin: 10px 12px 0;
+    overflow: hidden;
+  }
+
+  .player-stage:fullscreen,
+  .player-stage:-webkit-full-screen {
+    margin: 0;
+    max-height: 100vh;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  .player-stage:fullscreen video,
+  .player-stage:-webkit-full-screen video {
+    max-height: 100vh;
   }
 
   .player-stage video { width: 100%; height: 100%; max-height: 70vh; outline: none; background: #000; }
+
+  /* ── High-Performance ASS/SRT Subtitle Overlay ── */
+  .sub-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 8;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 3.5% 5% 56px;
+  }
+
+  .sub-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+  }
+
+  .sub-line {
+    display: inline-block;
+    max-width: 92%;
+    white-space: pre-wrap;
+    line-height: 1.32;
+    font-size: clamp(16px, 2.3vw, 30px);
+    font-weight: 700;
+    color: #FFFFFF;
+    text-shadow:
+      -1.5px -1.5px 0 #000,
+       1.5px -1.5px 0 #000,
+      -1.5px  1.5px 0 #000,
+       1.5px  1.5px 0 #000,
+       0 2px 6px rgba(0, 0, 0, 0.85);
+  }
+
+  .player-stage:fullscreen .sub-line,
+  .player-stage:-webkit-full-screen .sub-line {
+    font-size: clamp(22px, 2.8vw, 44px);
+  }
 
   .player-bar {
     padding: 10px 12px 12px;
@@ -1895,7 +1951,7 @@
     <div class="sidebar-brand" id="brandReset" title="回到目前工作區全部影片">
       <div class="brand-top">
         <svg class="px-icon brand-wordmark" viewBox="0 0 31 7" width="124" height="28" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM1 3h3v1h-3zM4 4h1v1h-1zM0 5h1v1h-1zM4 5h1v1h-1zM1 6h3v1h-3zM6 0h1v1h-1zM6 1h1v1h-1zM6 2h4v1h-4zM6 3h1v1h-1zM10 3h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM6 6h1v1h-1zM10 6h1v1h-1zM12 2h1v1h-1zM14 2h2v1h-2zM12 3h2v1h-2zM12 4h1v1h-1zM12 5h1v1h-1zM12 6h1v1h-1zM18 0h1v1h-1zM17 2h2v1h-2zM18 3h1v1h-1zM18 4h1v1h-1zM18 5h1v1h-1zM17 6h3v1h-3zM21 2h4v1h-4zM21 3h1v1h-1zM25 3h1v1h-1zM21 4h1v1h-1zM25 4h1v1h-1zM21 5h1v1h-1zM25 5h1v1h-1zM21 6h1v1h-1zM25 6h1v1h-1zM27 0h1v1h-1zM27 1h1v1h-1zM27 2h1v1h-1zM30 2h1v1h-1zM27 3h1v1h-1zM29 3h1v1h-1zM27 4h2v1h-2zM27 5h1v1h-1zM29 5h1v1h-1zM27 6h1v1h-1zM30 6h1v1h-1z"/></svg>
-        <span class="brand-ver">v0.7.0</span>
+        <span class="brand-ver">v0.8.0</span>
       </div>
       <div class="brand-tagline">一個留給回憶的房間。</div>
       <div class="pixel-frame">
@@ -2104,10 +2160,23 @@
     <div class="player-pane">
       <div class="player-top">
         <div class="player-title" id="playerTitle"></div>
-        <button class="close-btn" id="btnClosePlayerTop" title="關閉 (Esc)">X</button>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button type="button" class="fullscreen-btn" id="btnVideoFullscreen" title="全螢幕播放（保留外掛字幕）">
+            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
+              <path fill="currentColor" d="M1 1h4v2H3v2H1V1zm6 0h4v4H9V3H7V1zM1 7h2v2h2v2H1V7zm8 0h2v4H7V9h2V7z"/>
+            </svg>
+            全螢幕
+          </button>
+          <button class="close-btn" id="btnClosePlayerTop" title="關閉 (Esc)">X</button>
+        </div>
       </div>
-      <div class="player-stage">
+      <div class="player-stage" id="playerStage">
         <video id="mainPlayer" controls playsinline preload="metadata"></video>
+        <div class="sub-overlay" id="subOverlay" aria-hidden="true">
+          <div class="sub-slot" id="subSlotTop"></div>
+          <div class="sub-slot" id="subSlotMid"></div>
+          <div class="sub-slot" id="subSlotBottom"></div>
+        </div>
       </div>
       <div class="player-bar">
         <div class="player-info-col">
@@ -2129,6 +2198,7 @@
               <button type="button" class="speed-btn" data-speed="1.5">1.5x</button>
               <button type="button" class="speed-btn" data-speed="2">2x</button>
             </div>
+            <select id="subTrackSelect" class="pill-select" title="選擇外掛字幕軌" style="display:none;height:26px;font-size:11.5px;padding:0 22px 0 8px;"></select>
           </div>
         </div>
         <div class="player-actions-col">
@@ -2567,7 +2637,14 @@
     playerModal: document.getElementById('playerModal'),
     playerModalBox: document.getElementById('playerModalBox'),
     playerTitle: document.getElementById('playerTitle'),
+    btnVideoFullscreen: document.getElementById('btnVideoFullscreen'),
     btnClosePlayerTop: document.getElementById('btnClosePlayerTop'),
+    playerStage: document.getElementById('playerStage'),
+    subOverlay: document.getElementById('subOverlay'),
+    subSlotTop: document.getElementById('subSlotTop'),
+    subSlotMid: document.getElementById('subSlotMid'),
+    subSlotBottom: document.getElementById('subSlotBottom'),
+    subTrackSelect: document.getElementById('subTrackSelect'),
     playerMetaLine: document.getElementById('playerMetaLine'),
     playerTagsPreview: document.getElementById('playerTagsPreview'),
     playerDescPreview: document.getElementById('playerDescPreview'),
@@ -3512,6 +3589,103 @@
     } catch {}
   }
 
+  // ── High-Performance On-Demand Subtitle & Font Engine ──
+  const subEngine = {
+    cues: [],
+    styles: {},
+    lastKey: '',
+    loadedFonts: new Set(),
+    loadedFontFamilies: [],
+
+    clear() {
+      this.cues = [];
+      this.styles = {};
+      this.lastKey = '';
+      el.subSlotTop.innerHTML = '';
+      el.subSlotMid.innerHTML = '';
+      el.subSlotBottom.innerHTML = '';
+    },
+
+    async loadFonts(fonts) {
+      if (!Array.isArray(fonts) || fonts.length === 0) return;
+      const tasks = [];
+      for (const f of fonts) {
+        if (!f || !f.url || this.loadedFonts.has(f.url)) continue;
+        this.loadedFonts.add(f.url);
+        const fam = f.name || 'ShrinkCustomFont';
+        this.loadedFontFamilies.push(fam);
+        try {
+          const ff = new FontFace(fam, `url("${f.url}")`);
+          tasks.push(ff.load().then(loaded => { document.fonts.add(loaded); }).catch(() => {}));
+        } catch {}
+      }
+      if (tasks.length > 0) await Promise.all(tasks);
+    },
+
+    async loadTrack(subUrl, fonts) {
+      this.clear();
+      if (!subUrl) return;
+      try {
+        const [res] = await Promise.all([
+          fetch(subUrl),
+          this.loadFonts(fonts),
+        ]);
+        const data = await res.json();
+        if (!data.ok) return;
+        this.styles = data.styles || {};
+        this.cues = data.cues || [];
+        this.renderAt(el.mainPlayer.currentTime || 0);
+      } catch {}
+    },
+
+    renderAt(t) {
+      if (this.cues.length === 0) return;
+      const active = [];
+      // Cues are sorted by start time; fast scan
+      for (let i = 0; i < this.cues.length; i++) {
+        const c = this.cues[i];
+        if (c.s > t) break;
+        if (t <= c.e) active.push(c);
+      }
+      const key = active.map(c => `${c.s}|${c.e}|${c.t}`).join('\x01');
+      if (key === this.lastKey) return;
+      this.lastKey = key;
+
+      el.subSlotTop.innerHTML = '';
+      el.subSlotMid.innerHTML = '';
+      el.subSlotBottom.innerHTML = '';
+
+      for (const c of active) {
+        const st = this.styles[c.st] || {};
+        const align = c.a || st.align || 2;
+        const span = document.createElement('div');
+        span.className = 'sub-line';
+        span.textContent = c.t;
+        const fontName = c.fn || st.font || '';
+        const fallbacks = this.loadedFontFamilies.map(f => `"${f}"`).join(', ');
+        if (fontName) {
+          span.style.fontFamily = `"${fontName}", ${fallbacks ? fallbacks + ', ' : ''}var(--font-ui)`;
+        } else if (fallbacks) {
+          span.style.fontFamily = `${fallbacks}, var(--font-ui)`;
+        }
+        if (st.color) span.style.color = st.color;
+        if (st.bold) span.style.fontWeight = '800';
+        if (st.italic) span.style.fontStyle = 'italic';
+        if (st.outline) {
+          const oc = st.outline;
+          span.style.textShadow = `-1.5px -1.5px 0 ${oc}, 1.5px -1.5px 0 ${oc}, -1.5px 1.5px 0 ${oc}, 1.5px 1.5px 0 ${oc}, 0 2px 6px rgba(0,0,0,0.8)`;
+        }
+        if (align >= 7) {
+          if (el.subSlotTop.childElementCount < 4) el.subSlotTop.appendChild(span);
+        } else if (align >= 4) {
+          if (el.subSlotMid.childElementCount < 4) el.subSlotMid.appendChild(span);
+        } else {
+          if (el.subSlotBottom.childElementCount < 4) el.subSlotBottom.appendChild(span);
+        }
+      }
+    },
+  };
+
   // ── Player & Metadata Editor (Theater-First) ──
   function setEditorOpen(isOpen) {
     state.editorOpen = isOpen;
@@ -3591,6 +3765,21 @@
 
     renderPlayerInfo(v);
     renderEditorTags();
+
+    // Setup subtitles & on-demand fonts
+    subEngine.clear();
+    const subs = Array.isArray(v.subtitles) ? v.subtitles : [];
+    if (subs.length > 0) {
+      el.subTrackSelect.style.display = 'inline-block';
+      el.subTrackSelect.innerHTML = `<option value="">關閉字幕</option>` +
+        subs.map((s, idx) => `<option value="${idx}">字幕：${escapeHtml(s.label)}</option>`).join('');
+      el.subTrackSelect.value = '0';
+      subEngine.loadTrack(subs[0].url, v.fonts || []);
+    } else {
+      el.subTrackSelect.style.display = 'none';
+      el.subTrackSelect.innerHTML = '';
+    }
+
     setEditorOpen(Boolean(openEditor));
     el.playerModal.classList.add('open');
     el.playerModal.setAttribute('aria-hidden', 'false');
@@ -3599,6 +3788,10 @@
   }
 
   function closePlayerModal() {
+    if (document.fullscreenElement === el.playerStage) {
+      document.exitFullscreen().catch(() => {});
+    }
+    subEngine.clear();
     el.mainPlayer.onloadedmetadata = null;
     el.mainPlayer.pause();
     el.mainPlayer.removeAttribute('src');
@@ -4485,6 +4678,28 @@
     el.mainPlayer.playbackRate = parseFloat(btn.dataset.speed);
     el.speedGroup.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', b === btn));
   });
+
+  el.mainPlayer.addEventListener('timeupdate', () => subEngine.renderAt(el.mainPlayer.currentTime || 0));
+  el.mainPlayer.addEventListener('seeked', () => subEngine.renderAt(el.mainPlayer.currentTime || 0));
+
+  el.subTrackSelect.onchange = () => {
+    const v = state.videos.find(x => x.id === state.activeVideoId);
+    if (!v || !Array.isArray(v.subtitles)) return;
+    const val = el.subTrackSelect.value;
+    if (val === '') subEngine.clear();
+    else {
+      const track = v.subtitles[parseInt(val, 10)];
+      if (track) subEngine.loadTrack(track.url, v.fonts || []);
+    }
+  };
+
+  el.btnVideoFullscreen.onclick = () => {
+    if (document.fullscreenElement === el.playerStage) {
+      document.exitFullscreen().catch(() => {});
+    } else if (el.playerStage.requestFullscreen) {
+      el.playerStage.requestFullscreen().catch(() => {});
+    }
+  };
 
   el.btnCaptureCover.onclick = captureCurrentFrameAsCover;
   el.btnToggleEditor.onclick = () => setEditorOpen(!state.editorOpen);
