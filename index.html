@@ -339,64 +339,13 @@
 
   .header {
     flex-shrink: 0;
-    background: var(--bg);
-    border-bottom: 1px solid var(--border);
-    padding: 9px 20px;
+    background: var(--sidebar-bg);
+    border-bottom: 2px solid var(--border);
+    padding: 10px 20px;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
-  }
-
-  /* Lightweight, airy styling for pinned top-bar controls */
-  .header .icon-btn,
-  .header .dropdown-btn,
-  .header .pill-select {
-    height: 32px;
-    border-width: 1px;
-    border-color: var(--border);
-    box-shadow: none;
-    background: color-mix(in srgb, var(--surface) 72%, transparent);
-    font-weight: 500;
-    border-radius: 5px;
-  }
-  .header .icon-btn:hover,
-  .header .dropdown-btn:hover,
-  .header .pill-select:hover {
-    border-color: var(--border-strong);
-    background: var(--surface);
-  }
-  .header .dropdown-btn.has-active {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
-  .header .search-input {
-    height: 32px;
-    border-width: 1px;
-    border-color: var(--border);
-    background: color-mix(in srgb, var(--surface) 78%, transparent);
-    box-shadow: none;
-    border-radius: 5px;
-    font-size: 13px;
-  }
-  .header .search-input:focus {
-    border-color: var(--accent);
-    background: var(--surface);
-  }
-  .header .segmented {
-    height: 32px;
-    border-width: 1px;
-    border-color: var(--border);
-    box-shadow: none;
-    background: color-mix(in srgb, var(--surface) 72%, transparent);
-    border-radius: 5px;
-    align-items: center;
-  }
-  .header .seg-btn {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 3px;
   }
 
   .icon-btn {
