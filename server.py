@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
@@ -1115,6 +1115,88 @@ class LibraryStore:
                     return img
         return sorted(images, key=lambda p: p.name.lower())[0]
 
+    def _build_fallback_meta_index(
+        self, meta: dict[str, Any], current_ws_key: str
+    ) -> dict[tuple[str, str], list[tuple[int, dict[str, Any]]]]:
+        """Index user-edited metadata by (kind, lowercase_basename) so moving folders preserves titles/tags."""
+        index: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = {}
+        all_ws = meta.get("workspaces", {})
+        if not isinstance(all_ws, dict):
+            return index
+
+        for ws_k, bucket in all_ws.items():
+            if not isinstance(bucket, dict):
+                continue
+            for stored_id, entry in bucket.items():
+                if not isinstance(entry, dict) or not isinstance(stored_id, str):
+                    continue
+                has_user_edit = bool(
+                    (isinstance(entry.get("title"), str) and entry["title"].strip())
+                    or (isinstance(entry.get("description"), str) and entry["description"].strip())
+                    or (isinstance(entry.get("tags"), list) and len(entry["tags"]) > 0)
+                    or (isinstance(entry.get("custom_date"), str) and entry["custom_date"].strip())
+                )
+                if not has_user_edit:
+                    continue
+
+                if stored_id.startswith("cbz:"):
+                    kind, raw_rel = "cbz", stored_id[4:]
+                elif stored_id.startswith("comic:"):
+                    kind, raw_rel = "comic", stored_id[6:]
+                elif stored_id.startswith("photo:"):
+                    kind, raw_rel = "photo", stored_id[6:]
+                else:
+                    kind, raw_rel = "video", stored_id
+
+                base = posixpath.basename(raw_rel).lower()
+                if not base:
+                    continue
+                score = (10 if has_user_edit else 0) + (2 if ws_k == current_ws_key else 0)
+                index.setdefault((kind, base), []).append((score, entry))
+
+        for lst in index.values():
+            lst.sort(key=lambda x: x[0], reverse=True)
+        return index
+
+    def _resolve_entry_meta(
+        self,
+        videos_meta: dict[str, Any],
+        fallback_index: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]],
+        item_id: str,
+        kind: str,
+        basename: str,
+        size_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        exact = videos_meta.get(item_id)
+        if not isinstance(exact, dict):
+            exact = {}
+        has_exact_edit = bool(
+            (isinstance(exact.get("title"), str) and exact["title"].strip())
+            or (isinstance(exact.get("description"), str) and exact["description"].strip())
+            or (isinstance(exact.get("tags"), list) and len(exact["tags"]) > 0)
+            or (isinstance(exact.get("custom_date"), str) and exact["custom_date"].strip())
+        )
+        if has_exact_edit:
+            return exact
+
+        cands = fallback_index.get((kind, basename.lower()))
+        if not cands:
+            return exact
+
+        chosen = cands[0][1]
+        if size_bytes is not None and len(cands) > 1:
+            for _sc, cand in cands:
+                if cand.get("_size") == size_bytes:
+                    chosen = cand
+                    break
+
+        merged = dict(chosen)
+        merged.pop("cover", None)  # Never reuse an old relative cover path blindly
+        for k, v in exact.items():
+            if v not in (None, "", []):
+                merged[k] = v
+        return merged
+
     def scan_library(self) -> dict[str, Any]:
         with self._lock:
             cfg = self._load_config_unlocked()
@@ -1146,6 +1228,7 @@ class LibraryStore:
         videos_meta = meta.get("workspaces", {}).get(ws_key, {})
         if not isinstance(videos_meta, dict):
             videos_meta = {}
+        fallback_index = self._build_fallback_meta_index(meta, ws_key)
 
         items: list[dict[str, Any]] = []
 
@@ -1225,9 +1308,9 @@ class LibraryStore:
                 recorded_at, recorded_source = cached_rec
                 recorded_date = recorded_at[:10]
 
-                entry_meta = videos_meta.get(rel_id, {})
-                if not isinstance(entry_meta, dict):
-                    entry_meta = {}
+                entry_meta = self._resolve_entry_meta(
+                    videos_meta, fallback_index, rel_id, "video", vf.name, stat.st_size
+                )
 
                 cover_path: Path | None = None
                 saved_cover = entry_meta.get("cover")
@@ -1358,9 +1441,9 @@ class LibraryStore:
                 if not is_root and group_image_folders and remaining_images:
                     rel_folder = self._rel_posix(video_root, folder)
                     comic_id = f"comic:{rel_folder}"
-                    entry_meta = videos_meta.get(comic_id, {})
-                    if not isinstance(entry_meta, dict):
-                        entry_meta = {}
+                    entry_meta = self._resolve_entry_meta(
+                        videos_meta, fallback_index, comic_id, "comic", folder.name
+                    )
 
                     pages: list[dict[str, str]] = []
                     total_bytes = 0
@@ -1463,9 +1546,9 @@ class LibraryStore:
                             continue
                         rel_img = self._rel_posix(video_root, img)
                         photo_id = f"photo:{rel_img}"
-                        entry_meta = videos_meta.get(photo_id, {})
-                        if not isinstance(entry_meta, dict):
-                            entry_meta = {}
+                        entry_meta = self._resolve_entry_meta(
+                            videos_meta, fallback_index, photo_id, "photo", img.name, st.st_size
+                        )
                         file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
                         recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
                         img_url = self._media_url(ws_token, rel_img, st.st_mtime)
@@ -1527,9 +1610,9 @@ class LibraryStore:
                         continue
                     rel_cbz = self._rel_posix(video_root, cbz_path)
                     cbz_id = f"cbz:{rel_cbz}"
-                    entry_meta = videos_meta.get(cbz_id, {})
-                    if not isinstance(entry_meta, dict):
-                        entry_meta = {}
+                    entry_meta = self._resolve_entry_meta(
+                        videos_meta, fallback_index, cbz_id, "cbz", cbz_path.name, st.st_size
+                    )
 
                     pages = [
                         {
@@ -1642,6 +1725,19 @@ class LibraryStore:
                         clean_tags.append(s)
                         seen.add(s)
                 entry["tags"] = clean_tags
+
+            # Store file size hint to disambiguate identical filenames if moved later
+            raw_rel = video_id
+            for pref in ("cbz:", "photo:", "comic:"):
+                if raw_rel.startswith(pref):
+                    raw_rel = raw_rel[len(pref):]
+                    break
+            try:
+                p = (video_root / raw_rel).resolve()
+                if p.exists() and p.is_file():
+                    entry["_size"] = p.stat().st_size
+            except OSError:
+                pass
 
             self._save_metadata_unlocked(meta)
             return entry

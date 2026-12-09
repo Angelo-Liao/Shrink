@@ -339,13 +339,64 @@
 
   .header {
     flex-shrink: 0;
-    background: var(--sidebar-bg);
-    border-bottom: 2px solid var(--border);
-    padding: 10px 20px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    padding: 9px 20px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
+  }
+
+  /* Lightweight, airy styling for pinned top-bar controls */
+  .header .icon-btn,
+  .header .dropdown-btn,
+  .header .pill-select {
+    height: 32px;
+    border-width: 1px;
+    border-color: var(--border);
+    box-shadow: none;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    font-weight: 500;
+    border-radius: 5px;
+  }
+  .header .icon-btn:hover,
+  .header .dropdown-btn:hover,
+  .header .pill-select:hover {
+    border-color: var(--border-strong);
+    background: var(--surface);
+  }
+  .header .dropdown-btn.has-active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .header .search-input {
+    height: 32px;
+    border-width: 1px;
+    border-color: var(--border);
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    box-shadow: none;
+    border-radius: 5px;
+    font-size: 13px;
+  }
+  .header .search-input:focus {
+    border-color: var(--accent);
+    background: var(--surface);
+  }
+  .header .segmented {
+    height: 32px;
+    border-width: 1px;
+    border-color: var(--border);
+    box-shadow: none;
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    border-radius: 5px;
+    align-items: center;
+  }
+  .header .seg-btn {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 3px;
   }
 
   .icon-btn {
@@ -1951,7 +2002,7 @@
     <div class="sidebar-brand" id="brandReset" title="回到目前工作區全部影片">
       <div class="brand-top">
         <svg class="px-icon brand-wordmark" viewBox="0 0 31 7" width="124" height="28" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM1 3h3v1h-3zM4 4h1v1h-1zM0 5h1v1h-1zM4 5h1v1h-1zM1 6h3v1h-3zM6 0h1v1h-1zM6 1h1v1h-1zM6 2h4v1h-4zM6 3h1v1h-1zM10 3h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM6 6h1v1h-1zM10 6h1v1h-1zM12 2h1v1h-1zM14 2h2v1h-2zM12 3h2v1h-2zM12 4h1v1h-1zM12 5h1v1h-1zM12 6h1v1h-1zM18 0h1v1h-1zM17 2h2v1h-2zM18 3h1v1h-1zM18 4h1v1h-1zM18 5h1v1h-1zM17 6h3v1h-3zM21 2h4v1h-4zM21 3h1v1h-1zM25 3h1v1h-1zM21 4h1v1h-1zM25 4h1v1h-1zM21 5h1v1h-1zM25 5h1v1h-1zM21 6h1v1h-1zM25 6h1v1h-1zM27 0h1v1h-1zM27 1h1v1h-1zM27 2h1v1h-1zM30 2h1v1h-1zM27 3h1v1h-1zM29 3h1v1h-1zM27 4h2v1h-2zM27 5h1v1h-1zM29 5h1v1h-1zM27 6h1v1h-1zM30 6h1v1h-1z"/></svg>
-        <span class="brand-ver">v0.8.0</span>
+        <span class="brand-ver">v0.8.1</span>
       </div>
       <div class="brand-tagline">一個留給回憶的房間。</div>
       <div class="pixel-frame">
@@ -2066,30 +2117,22 @@
 
       <div class="header-actions">
         <div class="segmented" role="group" aria-label="版面切換">
-          <button class="seg-btn active" id="btnGrid" title="網格模式">
+          <button class="seg-btn active" id="btnGrid" title="網格模式" aria-label="網格模式">
             <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
               <rect x="1" y="1" width="4" height="4" fill="currentColor"/>
               <rect x="7" y="1" width="4" height="4" fill="currentColor"/>
               <rect x="1" y="7" width="4" height="4" fill="currentColor"/>
               <rect x="7" y="7" width="4" height="4" fill="currentColor"/>
             </svg>
-            網格
           </button>
-          <button class="seg-btn" id="btnList" title="清單模式">
+          <button class="seg-btn" id="btnList" title="清單模式" aria-label="清單模式">
             <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
               <rect x="1" y="1" width="2" height="2" fill="currentColor"/><rect x="4" y="1" width="7" height="2" fill="currentColor"/>
               <rect x="1" y="5" width="2" height="2" fill="currentColor"/><rect x="4" y="5" width="7" height="2" fill="currentColor"/>
               <rect x="1" y="9" width="2" height="2" fill="currentColor"/><rect x="4" y="9" width="7" height="2" fill="currentColor"/>
             </svg>
-            清單
           </button>
         </div>
-
-        <select id="previewModeSelect" class="pill-select" title="滑鼠懸停預覽模式">
-          <option value="highlights">懸停預覽：4×5秒精華</option>
-          <option value="continuous">懸停預覽：從頭播放</option>
-          <option value="off">懸停預覽：關閉</option>
-        </select>
 
         <button class="icon-btn" id="btnTheme" title="切換明暗介面（秋湖白日 / 暮色深湖）">
           <span id="themeIcon"></span>
@@ -2411,6 +2454,17 @@
               <span class="toggle-track"></span>
             </label>
           </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <span class="setting-title">影片滑鼠懸停預覽</span>
+          </div>
+          <select id="previewModeSelect" class="pill-select" title="滑鼠懸停預覽模式" style="width:100%;">
+            <option value="highlights">4×5 秒精華預覽</option>
+            <option value="continuous">從頭連續預覽</option>
+            <option value="off">關閉懸停預覽</option>
+          </select>
         </div>
 
         <div class="setting-block">
@@ -3590,17 +3644,65 @@
   }
 
   // ── High-Performance On-Demand Subtitle & Font Engine ──
+  function formatVttTime(sec) {
+    const ms = Math.max(0, Math.round(sec * 1000));
+    const h = Math.floor(ms / 3600000);
+    const m = Math.floor((ms % 3600000) / 60000);
+    const s = Math.floor((ms % 60000) / 1000);
+    const r = ms % 1000;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(r).padStart(3, '0')}`;
+  }
+
   const subEngine = {
     cues: [],
     styles: {},
     lastKey: '',
+    vttBlobUrl: null,
     loadedFonts: new Set(),
     loadedFontFamilies: [],
+
+    _removeNativeTrack() {
+      el.mainPlayer.querySelectorAll('track[data-shrink-sub]').forEach(t => t.remove());
+      if (this.vttBlobUrl) {
+        URL.revokeObjectURL(this.vttBlobUrl);
+        this.vttBlobUrl = null;
+      }
+    },
+
+    _attachNativeVttTrack(cues) {
+      this._removeNativeTrack();
+      if (!cues || cues.length === 0) return;
+      const lines = ['WEBVTT', ''];
+      for (const c of cues) {
+        lines.push(`${formatVttTime(c.s)} --> ${formatVttTime(c.e)}`);
+        lines.push(c.t);
+        lines.push('');
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/vtt;charset=utf-8' });
+      this.vttBlobUrl = URL.createObjectURL(blob);
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = 'Shrink Subtitles';
+      track.srclang = 'zh';
+      track.src = this.vttBlobUrl;
+      track.dataset.shrinkSub = '1';
+      el.mainPlayer.appendChild(track);
+      this.syncNativeFullscreenTrack();
+    },
+
+    syncNativeFullscreenTrack() {
+      const isNativeVideoFs = document.fullscreenElement === el.mainPlayer || Boolean(el.mainPlayer.webkitDisplayingFullscreen);
+      for (let i = 0; i < el.mainPlayer.textTracks.length; i++) {
+        el.mainPlayer.textTracks[i].mode = isNativeVideoFs ? 'showing' : 'hidden';
+      }
+      el.subOverlay.style.display = isNativeVideoFs ? 'none' : 'flex';
+    },
 
     clear() {
       this.cues = [];
       this.styles = {};
       this.lastKey = '';
+      this._removeNativeTrack();
       el.subSlotTop.innerHTML = '';
       el.subSlotMid.innerHTML = '';
       el.subSlotBottom.innerHTML = '';
@@ -3634,6 +3736,7 @@
         if (!data.ok) return;
         this.styles = data.styles || {};
         this.cues = data.cues || [];
+        this._attachNativeVttTrack(this.cues);
         this.renderAt(el.mainPlayer.currentTime || 0);
       } catch {}
     },
@@ -4710,7 +4813,12 @@
   el.playerModal.addEventListener('click', e => { if (e.target === el.playerModal) closePlayerModal(); });
 
   el.btnReaderFullscreen.onclick = toggleReaderFullscreen;
-  document.addEventListener('fullscreenchange', updateFullscreenLabel);
+  document.addEventListener('fullscreenchange', () => {
+    updateFullscreenLabel();
+    subEngine.syncNativeFullscreenTrack();
+  });
+  el.mainPlayer.addEventListener('webkitbeginfullscreen', () => subEngine.syncNativeFullscreenTrack());
+  el.mainPlayer.addEventListener('webkitendfullscreen', () => subEngine.syncNativeFullscreenTrack());
   el.btnCloseReader.onclick = closeReaderModal;
   el.readerModal.addEventListener('click', e => { if (e.target === el.readerModal) closeReaderModal(); });
   el.btnZoomIn.onclick = () => setReaderZoom(state.readerZoom + 0.35);
@@ -4852,6 +4960,12 @@
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         saveCurrentEdit();
+        return;
+      }
+      if (!inTextField && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        if (document.fullscreenElement === el.playerStage) document.exitFullscreen().catch(() => {});
+        else if (el.playerStage.requestFullscreen) el.playerStage.requestFullscreen().catch(() => {});
         return;
       }
       if (!inTextField && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
