@@ -1,36 +1,45 @@
 # AI / 開發者接力指南 (Handoff Guide)
 
-這份文件是為接手開發 **Shrink** 的其他 AI 助手（例如 Antigravity、Claude Code、Cursor）或人類協作者準備的技術規格摘要。
+這份文件是為接手開發 **Shrink** 的下一個 AI 對話或人類協作者準備的完整技術規格、設計決策脈絡與交接摘要。
 
-## 1. 專案定位與約束
+---
 
-- **專案名稱**：Shrink（私人離線生活影片瀏覽器，現行版本 `v0.4.0`）
-- **核心約束**：
-  1. **絕對不可修改、重新命名或移動使用者的原始影片檔**。
-  2. **不汙染外部裝置**：瀏覽臨時插入的他人 USB 時，所有設定與中繼資料均集中存在 Shrink 自身目錄（`shrink_config.json` 與 `metadata.json`），不在外部 USB 亂建設定檔（僅在使用者主動點擊「設為封面」時寫入封面圖）。
-  3. **100% 離線運作**：`index.html` 不可引入任何需要網路的外部 CDN。
-  4. **零外部套件相依（Python 版）**：`server.py` 僅使用 Python 3 標準函式庫。
-  5. **效能優先**：維持近零延遲的列表捲動與單一共享 `<video>` 元素的懸停預覽。
+## 1. 專案現況與核心約束
+
+- **專案名稱**：Shrink（私人離線生活影片、相片與漫畫瀏覽器）
+- **現行版本**：`v0.8.1`（Git `main` 分支已對齊最新穩定版；已建立 `.gitignore` 保護隱私資料）
+- **使用者環境**：macOS（Apple Silicon MacBook Air，預設瀏覽器為 Chrome，常瀏覽外接硬碟如 `/Volumes/AngeloPhoto/...`）
+- **溝通偏好**：使用者非技術背景，回覆請用**自然口語、清楚易懂的說明**，不需解釋底層技術細節。
+- **核心不可違反約束**：
+  1. **絕對不可自動修改、更名或移動使用者的原始檔案**（除非未來使用者明確點選並二次確認專屬操作）。
+  2. **不汙染外部裝置**：所有設定（`shrink_config.json`）、中繼資料（`metadata.json`）與高速縮圖快取（`.thumb_cache/`）皆集中存在 Shrink 自身目錄，瀏覽外接硬碟或他人 USB 時絕不在對方硬碟建立設定檔（僅在主動點擊「擷取畫面為封面」時才存封面圖）。
+  3. **100% 離線運作**：`index.html` 不可引入任何外部 CDN 或網路字體。
+  4. **零外部套件相依（Python 版）**：`server.py` 僅使用 Python 3 標準函式庫（可呼叫 macOS 內建 `osascript`、`sips` 與 Windows 內建 PowerShell）。
+  5. **極致效能與零延遲**：維持百部影片＋大量高解析度相片捲動的極速流暢度，所有重資源（字幕、字型、全解析度大圖、影片預覽）一律**按需載入**。
+
+---
 
 ## 2. 檔案結構
 
 ```text
 Shrink/
-├── server.py               # 本機多執行緒 HTTP 伺服器、工作區管理、資料夾掃描器、JSON 資料庫 API
-├── index.html              # 單檔離線前端（Obsidian 風格側欄 + 迷你 YouTube 主區 + 編輯器）
-├── shrink_config.json      # 自動產生：記錄目前工作區與所有歷史工作區清單
-├── metadata.json           # 自動產生：集中儲存所有工作區的影片標題、Emoji、標籤、備註、片長快取
-├── 點我開啟_Mac.command     # macOS 雙擊啟動腳本
+├── server.py               # 本機多執行緒 HTTP/1.1 伺服器、工作區/媒體掃描、縮圖快取、CBZ 與 ASS/SRT 字幕解析
+├── index.html              # 單檔離線前端（Obsidian 側欄 + 雙風格網格 + 劇院播放器 + 漫畫/相片閱讀器 + 設定）
+├── .gitignore              # 排除 shrink_config.json、metadata.json、.thumb_cache/、.DS_Store 等私密與暫存檔
+├── shrink_config.json      # [本機忽略] 記錄最後工作區與歷史工作區清單
+├── metadata.json           # [本機忽略] v2 集中式資料庫（標題、標籤、備註、工作區設定、片長/解析度快取）
+├── .thumb_cache/           # [本機忽略] 本機 SSD 高速縮圖快取（macOS sips 產生 ~25KB JPEG，快取命中 ~0.2ms）
+├── 點我開啟_Mac.command     # macOS 雙擊啟動腳本（已設 chmod +x）
 ├── 點我開啟_Win.bat         # Windows 雙擊啟動腳本
 ├── README.md               # 使用者操作手冊
 ├── VISION.md               # 產品願景與功能規格
-├── HANDOFF.md              # 本文件（技術交接指南）
-└── CHANGELOG.md            # 版本與修改紀錄
+├── HANDOFF.md              # 本文件（技術交接與設計決策脈絡）
+└── CHANGELOG.md            # 版本與修改紀錄（每次改動須同步更新）
 ```
 
-## 3. `metadata.json` 與 `shrink_config.json` 格式
+---
 
-`metadata.json` 依工作區路徑（`workspace_key`）分組儲存，累積記錄每一次開過的路徑與編輯資訊：
+## 3. `metadata.json`（v2 格式）與跨路徑防遺失機制
 
 ```json
 {
@@ -45,6 +54,13 @@ Shrink/
       "主題": ["旅遊", "聚餐"]
     }
   },
+  "workspace_settings": {
+    "/Volumes/MyDrive/生活影片": {
+      "enable_images": true,
+      "group_image_folders": false,
+      "enable_cbz": true
+    }
+  },
   "workspaces": {
     "/Volumes/MyDrive/生活影片": {
       "2025海邊旅行/IMG_4821.mov": {
@@ -53,6 +69,9 @@ Shrink/
         "tags": ["同學", "旅遊"],
         "custom_date": "2025-08-14",
         "duration": 142.5,
+        "width": 1920,
+        "height": 1080,
+        "_size": 55889120,
         "cover": "2025海邊旅行/cover.jpg"
       }
     }
@@ -60,17 +79,71 @@ Shrink/
 }
 ```
 
+- **跨路徑智慧檔名回溯（`v0.8.1` 重要決策）**：使用者曾將已編輯好 39 集標題的 `JOJO Golden Wind` 搬移資料夾導致路徑變更。`server.py` 現已於掃描時建立 `(kind, basename)` 回溯索引（搭配 `_size` 精準消歧），若新路徑尚無編輯紀錄，會自動跨子資料夾／跨工作區救回原本的標題、標籤、日期與備註。
+- **Item ID 命名慣例**：
+  - 影片：`rel/path/to/video.mkv`
+  - 圖片子資料夾圖集：`comic:rel/path/to/folder`
+  - 個別照片：`photo:rel/path/to/img.jpg`
+  - CBZ 壓縮漫畫：`cbz:rel/path/to/book.cbz`
+
+---
+
 ## 4. 後端 REST API 契約（未來替換為 Rust 時請維持相容）
 
 | Method | Path | 說明 |
 | :--- | :--- | :--- |
 | `GET` | `/` | 回傳 `index.html` |
-| `GET` | `/api/library` | 回傳目前工作區狀態 `{ needs_workspace, workspace, workspaces, tag_groups, videos }` |
-| `POST` | `/api/workspace/select` | 切換至指定 `{ path }` 並寫入 `shrink_config.json`，回傳最新掃描結果 |
-| `POST` | `/api/workspace/pick` | 呼叫系統原生資料夾選擇器（macOS `osascript` / Windows PowerShell），回傳 `{ ok, path }` |
-| `POST` | `/api/workspace/remove` | 從歷史清單移除 `{ path }`（不刪除硬碟檔案） |
-| `POST` | `/api/workspace/tag-groups` | 更新目前工作區專屬的 `{ tag_groups }`（各工作區獨立隔離） |
-| `POST` | `/api/video/update` | 更新目前工作區內單支影片的 `title`、`description`、`tags`、`custom_date` |
-| `POST` | `/api/video/duration` | 快取單支影片的 `duration`（秒） |
-| `POST` | `/api/video/cover` | 接收 `{ id, image_data }`（data URL JPEG），存檔並更新封面路徑 |
-| `GET` | `/media/<rel_path>` | 串流目前工作區內的影片與封面圖片，**必須支援 HTTP `Range` (`206`)** 與路徑穿越防護 |
+| `GET` | `/api/library` | 回傳 `{ ok, needs_workspace, workspace, workspaces, settings, tag_groups, videos }` |
+| `POST` | `/api/workspace/select` | 切換至 `{ path }` 並寫入 `shrink_config.json`，回傳最新掃描結果 |
+| `POST` | `/api/workspace/pick` | 呼叫系統原生資料夾選擇視窗（macOS `osascript` / Windows PowerShell） |
+| `POST` | `/api/workspace/remove` | 從歷史清單移除 `{ path }`（絕不刪除硬碟檔案） |
+| `POST` | `/api/workspace/tag-groups` | 更新目前工作區獨立的 `{ tag_groups }`（各工作區完全隔離） |
+| `POST` | `/api/workspace/settings` | 更新目前工作區開關 `{ enable_images, group_image_folders, enable_cbz }` 並重掃 |
+| `POST` | `/api/video/update` | 更新單一項目（影片／漫畫／照片）的 `title`、`description`、`tags`、`custom_date` |
+| `POST` | `/api/video/duration` | 快取影片的 `duration`、`width`、`height` |
+| `POST` | `/api/video/cover` | 接收 `{ id, image_data }`（JPEG data URL），存檔並更新封面路徑 |
+| `POST` | `/api/comic/cover` | 為資料夾漫畫或 `.cbz` 指定 `{ id, cover_rel }` 作為封面（僅寫入 `metadata.json`，不改原檔） |
+| `GET/HEAD` | `/media/<rel_path>` | 串流原始影片、原圖與字型檔；**支援 HTTP `Range` (`206`)**、路徑穿越防護與 macOS NFC/NFD 容錯 |
+| `GET/HEAD` | `/thumb/<rel_path>` | 回傳 `.thumb_cache/` 內的 560px 輕量縮圖（`immutable` 長效快取） |
+| `GET/HEAD` | `/cbz/<rel_cbz>?p=<inner>` | 免解壓直接串流 `.cbz` 內原始頁面圖片 |
+| `GET/HEAD` | `/cbz-thumb/<rel_cbz>?p=<inner>` | 回傳 `.cbz` 單頁的本機快取縮圖 |
+| `GET` | `/subtitle/<rel_path>` | 解析 `.ass` / `.ssa` / `.srt` / `.vtt`（支援 UTF-8/UTF-16/Big5/GB18030）並回傳結構化樣式與字幕時間軸 |
+
+---
+
+## 5. 重要設計決策與使用者偏好脈絡（接手必讀！）
+
+### 美術與視覺方向
+- **左上角品牌區**：加大版手繪像素 `Shrink` 字標（不加多餘 Logo 框）＋「一個留給回憶的房間。」＋ `160×58` 高精細純像素山湖畫框（日夜雙版本）＋「回憶小屋 · 部數 · OFFLINE」。
+- **頂部工具列風格**：使用者**明確偏好保留原版像素風（2px 直角邊框＋硬陰影＋與側欄一致底色），不要過度平面化**；但喜歡精簡後的項目配置（媒體類型、標籤多選、篩選／排序全置頂為下拉選單；懸停預覽秒數收進「設定」；網格／清單改圖示鈕）。
+- **白天模式底色**：已依使用者回饋將秋湖白日模式調淡約 10%（`--bg: #FAF7F2`、`--sidebar-bg: #F3EDE4`），維持輕盈不沉重。
+- **雙卡片風格切換**：設定頁可切換「像素療癒風」與「極簡純淨風（無外框圓角縮圖）」，卡片下方固定顯示 **`YYYY-MM-DD · 解析度 · 檔案大小`**（不顯示時分），縮圖右上角有懸停浮現的小巧「編輯」按鈕。
+- **設定開關對齊**：Toggle 滑塊已精準上下左右四邊等距 3px 置中。
+
+### 媒體瀏覽、排序與效能決策
+- **圖片展開 vs 圖集打包獨立開關**：
+  - `enable_images` 開啟時，預設**展開顯示所有子資料夾照片與影片**（左側頂端顯示「全部顯示」，點各層資料夾即可篩選特定資料夾）；已配對給影片的封面圖會自動排除不重複。
+  - `group_image_folders` 開啟時，才將含圖片的子資料夾合併成一本本「漫畫／圖集」卡片。
+  - `enable_cbz` 為獨立開關，專門免解壓讀取 `.cbz` 漫畫檔。
+- **網格比例規則**：影片維持 `16:9`；散裝照片統一鎖定 `4:3`（避免直照撐出整排空白洞，點開閱讀器仍為完整原比例）；漫畫／圖集封面採自適應比例（直式書本／橫式相簿）。
+- **拍攝時間讀取**：純 Python 快速尋址解析 MP4/MOV/M4V 的 QuickTime `com.apple.quicktime.creationdate` 與 `mvhd`，支援拍攝年份篩選、拍攝年月分組與拍攝時間排序。
+- **百倍相片載入加速**：HTTP/1.1 Keep-Alive ＋ macOS `sips -Z 560` 本機 `.thumb_cache/` ＋ 純 Python 檔頭原圖尺寸讀取（含 JPEG EXIF 方向並避開 XMP 覆蓋）＋ `content-visibility: auto`。
+
+### 播放器與閱讀器體驗
+- **劇院優先影片播放器**：點開先專心看片（窄邊框緊湊視窗），影片下方顯示資訊、**`-10m` / `-1m` / `-10s` / `+10s` / `+1m` / `+10m`** 快轉倒退鈕（鍵盤 `←` / `→` 進退 10 秒、`Shift + ←/→` 進退 1 分鐘、空白鍵播放暫停、`F` 全螢幕）、倍速切換、字幕軌選擇、「擷取畫面為封面」與「編輯影片資訊」（點擊才展開右側編輯欄）。
+- **外掛字幕與字型**：自動配對同資料夾同名或前綴字幕（如 `檔名.tc_jp.ass`），自動過濾動漫 OP 逐字 `\pos` 特效與 `furigana` 振假名；同資料夾與 `Fonts/` 字型按需透過 `FontFace` 載入；**雙重全螢幕字幕保險**（自訂 ASS 疊層＋自動同步原生 WebVTT `<track>`，無論點右上角全螢幕或 Chrome 原生右下角全螢幕皆有字幕）。
+- **專業級漫畫／相片閱讀器**：支援單頁／雙頁跨頁／長捲動、智慧翻頁方向（預設單頁按右、雙頁自動按左且右頁為第 1 頁、左頁為第 2 頁）、滑鼠滾輪／雙擊縮放至 500%＋按住拖曳、**100% 無邊框三分區全螢幕**（進入時顯示半透明虛線分區引導，點中央滑出／收起上下工具列）。
+
+---
+
+## 6. 已討論但尚未實作的候選待辦 (Backlog)
+
+以下項目曾與使用者討論過，可視後續需求接續開發：
+1. **單檔管理操作**（已評估不影響流暢度，待使用者確認是否加入編輯區底部）：
+   - 一鍵「重置（Reset）」清除自訂標題／標籤／封面恢復原狀
+   - 鎖定副檔名的「修改實際檔名（Rename）」並同步遷移 `metadata.json`
+   - 附二次確認的「移到系統垃圾桶（macOS Finder / Windows 資源回收筒）」
+2. **「選擇任意圖片作為封面」按鈕**：除了從播放畫面擷取外，直接挑選本機圖片指定為影片封面。
+3. **小相機 `.AVI`（Motion JPEG）支援**：純 Python 抽出 MJPG 幀當封面＋解析度／片長，並加「用本機播放器（QuickTime/IINA/VLC）開啟」備援按鈕；或選配安裝 `ffmpeg` 自動即時轉碼串流。
+4. **iPhone `.HEIC` / `.HEIF` 照片支援**：透過 macOS `sips` 自動轉縮圖與瀏覽用 JPEG（不改原檔）。
+5. **Phase 3（選配）**：將後端重寫為 Rust 雙平台獨立執行檔，維持與本文件相同的 REST API 與 `metadata.json` 格式。
