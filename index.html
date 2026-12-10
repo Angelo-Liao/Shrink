@@ -707,6 +707,34 @@
 
   .seg-fill { height: 100%; width: 0%; background: var(--accent); }
 
+  @keyframes shrinkPulseBar {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 0.85; }
+  }
+  .thumb-wrap.previewing.preview-loading .seg-track:first-child {
+    background: var(--accent);
+    animation: shrinkPulseBar 0.85s ease-in-out infinite;
+  }
+
+  .thumb-placeholder {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.02),
+      rgba(255, 255, 255, 0.02) 8px,
+      transparent 8px,
+      transparent 16px
+    );
+  }
+
   .card-body {
     padding: 12px 14px 13px;
     display: flex;
@@ -2281,7 +2309,7 @@
         </div>
       </div>
       <div class="player-stage" id="playerStage">
-        <video id="mainPlayer" controls playsinline preload="metadata"></video>
+        <video id="mainPlayer" controls playsinline preload="auto"></video>
         <div class="sub-overlay" id="subOverlay" aria-hidden="true">
           <div class="sub-slot" id="subSlotTop"></div>
           <div class="sub-slot" id="subSlotMid"></div>
@@ -3118,32 +3146,68 @@
     segIndex: 0,
     segDuration: 5,
     segStartRealTime: 0,
+    isContinuous: false,
+    awaitingPlay: false,
 
     init() {
       this.video.className = 'hover-video';
       this.video.muted = true;
       this.video.playsInline = true;
-      this.video.preload = 'metadata';
+      this.video.preload = 'auto';
       this.video.disablePictureInPicture = true;
     },
 
     scheduleStart(thumbEl, videoObj) {
       this.stop();
-      this.debounceTimer = setTimeout(() => this.start(thumbEl, videoObj), 110);
+      this.debounceTimer = setTimeout(() => this.start(thumbEl, videoObj), 75);
     },
 
     start(thumbEl, videoObj) {
       this.stop();
       this.activeThumb = thumbEl;
-      thumbEl.classList.add('previewing');
+      thumbEl.classList.add('previewing', 'preview-loading');
 
       const v = this.video;
       v.classList.remove('ready');
-      v.src = videoObj.video_url;
-      thumbEl.appendChild(v);
-
       const segBar = thumbEl.querySelector('.seg-progress');
       const badge = thumbEl.querySelector('.preview-badge');
+
+      const knownDur = Number.isFinite(videoObj.duration) && videoObj.duration > 0 ? videoObj.duration : 0;
+      let preJumped = false;
+
+      if (knownDur > 22) {
+        this.segments = [knownDur * 0.12, knownDur * 0.37, knownDur * 0.62, knownDur * 0.84];
+        this.segIndex = 0;
+        this.segDuration = 5;
+        this.isContinuous = false;
+        this.awaitingPlay = true;
+        v.loop = false;
+        if (badge) badge.textContent = '4x5s PREVIEW';
+        buildProgressBars(segBar, 4);
+        // Jump directly to segment 0 via media fragment so Chrome skips decoding t=0
+        v.src = `${videoObj.video_url}#t=${Math.floor(this.segments[0])}`;
+        preJumped = true;
+      } else if (knownDur > 0) {
+        this.segments = [0];
+        this.segIndex = 0;
+        this.segDuration = Math.max(knownDur, 1);
+        this.isContinuous = true;
+        this.awaitingPlay = true;
+        v.loop = true;
+        if (badge) badge.textContent = 'PREVIEW';
+        buildProgressBars(segBar, 1);
+        v.src = videoObj.video_url;
+        preJumped = true;
+      } else {
+        this.segments = [];
+        this.segIndex = 0;
+        this.isContinuous = false;
+        this.awaitingPlay = false;
+        v.loop = false;
+        v.src = videoObj.video_url;
+      }
+
+      thumbEl.appendChild(v);
 
       v.onloadedmetadata = () => {
         if (this.activeThumb !== thumbEl) return;
@@ -3158,36 +3222,64 @@
           updateCardProbedInfo(videoObj);
           cacheDurationToServer(videoObj.id, videoObj.duration || 0, videoObj.width, videoObj.height);
         }
+        if (preJumped) {
+          v.play().catch(() => {});
+          return;
+        }
         if (dur > 22) {
           this.segments = [dur * 0.12, dur * 0.37, dur * 0.62, dur * 0.84];
           this.segDuration = 5;
+          this.isContinuous = false;
+          v.loop = false;
           if (badge) badge.textContent = '4x5s PREVIEW';
           buildProgressBars(segBar, 4);
           this.playSegment(0);
         } else {
           this.segments = [0];
           this.segDuration = Math.max(dur || 10, 1);
+          this.isContinuous = true;
+          this.awaitingPlay = true;
+          v.loop = true;
           if (badge) badge.textContent = 'PREVIEW';
           buildProgressBars(segBar, 1);
           v.currentTime = 0;
           v.play().catch(() => {});
-          this.startProgressLoop(true);
         }
       };
-      v.onplaying = () => { if (this.activeThumb === thumbEl) v.classList.add('ready'); };
-      v.load();
+
+      const onSegmentPlaying = () => {
+        if (this.activeThumb !== thumbEl) return;
+        v.classList.add('ready');
+        thumbEl.classList.remove('preview-loading');
+        if (!this.awaitingPlay) return;
+        this.awaitingPlay = false;
+        this.segStartRealTime = performance.now();
+        this.startProgressLoop(this.isContinuous);
+        if (!this.isContinuous && this.segments.length > 1) {
+          clearTimeout(this.segmentTimer);
+          this.segmentTimer = setTimeout(() => this.playSegment(this.segIndex + 1), this.segDuration * 1000);
+        }
+      };
+
+      v.onplaying = onSegmentPlaying;
+      v.onseeked = () => {
+        if (this.activeThumb === thumbEl && !v.paused) onSegmentPlaying();
+      };
+      if (preJumped) v.play().catch(() => {});
     },
 
     playSegment(idx) {
       if (!this.activeThumb) return;
       this.segIndex = idx % this.segments.length;
+      this.awaitingPlay = true;
+      clearTimeout(this.segmentTimer);
       const v = this.video;
       v.currentTime = this.segments[this.segIndex];
       v.play().catch(() => {});
-      this.segStartRealTime = performance.now();
-      this.startProgressLoop(false);
-      clearTimeout(this.segmentTimer);
-      this.segmentTimer = setTimeout(() => this.playSegment(this.segIndex + 1), this.segDuration * 1000);
+      // Safety fallback in case a segment seek stalls on a slow drive
+      this.segmentTimer = setTimeout(() => {
+        if (this.activeThumb && this.awaitingPlay) this.playSegment(this.segIndex + 1);
+      }, 6000);
     },
 
     startProgressLoop(isContinuous) {
@@ -3215,18 +3307,23 @@
       clearTimeout(this.segmentTimer);
       cancelAnimationFrame(this.rafId);
       if (this.activeThumb) {
-        this.activeThumb.classList.remove('previewing');
+        this.activeThumb.classList.remove('previewing', 'preview-loading');
         const segBar = this.activeThumb.querySelector('.seg-progress');
         if (segBar) segBar.innerHTML = '';
       }
       this.activeThumb = null;
+      this.awaitingPlay = false;
       this.video.onloadedmetadata = null;
       this.video.onplaying = null;
+      this.video.onseeked = null;
       this.video.pause();
-      this.video.removeAttribute('src');
-      this.video.load();
+      if (this.video.hasAttribute('src')) {
+        this.video.removeAttribute('src');
+        this.video.load();
+      }
       this.video.classList.remove('ready');
       if (this.video.parentNode) this.video.parentNode.removeChild(this.video);
+      pumpDurationQueue();
     },
   };
   previewEngine.init();
@@ -3244,7 +3341,7 @@
     }
   }
 
-  // ── Background Duration & Resolution Prober ──
+  // ── Background Duration & Resolution Prober (yields immediately to preview/player) ──
   const durationQueue = [];
   let activeProbes = 0;
 
@@ -3255,14 +3352,16 @@
   }
 
   function pumpDurationQueue() {
-    while (activeProbes < 2 && durationQueue.length > 0) {
+    if (previewEngine.activeThumb || state.activeVideoId) return;
+    while (activeProbes < 1 && durationQueue.length > 0) {
+      if (previewEngine.activeThumb || state.activeVideoId) return;
       const v = durationQueue.shift();
       if (v.duration && v.width && v.height) continue;
       activeProbes++;
       const probe = document.createElement('video');
       probe.preload = 'metadata';
       probe.muted = true;
-      const done = () => { probe.removeAttribute('src'); probe.load(); activeProbes--; pumpDurationQueue(); };
+      const done = () => { probe.removeAttribute('src'); probe.load(); activeProbes--; setTimeout(pumpDurationQueue, 60); };
       probe.onloadedmetadata = () => {
         let changed = false;
         if (probe.duration && Number.isFinite(probe.duration) && !v.duration) {
@@ -3634,7 +3733,15 @@
       img.alt = v.title;
       img.loading = 'lazy';
       img.decoding = 'async';
-      const isThumbUrl = displayCover.startsWith('/thumb/') || displayCover.startsWith('/cbz-thumb/');
+      const isThumbUrl = displayCover.startsWith('/thumb/') || displayCover.startsWith('/cbz-thumb/') || displayCover.startsWith('/video-thumb/');
+      img.onerror = () => {
+        if (isVideo && img.parentNode === thumb) {
+          const ph = document.createElement('div');
+          ph.className = 'thumb-placeholder';
+          ph.textContent = getMediaFormatLabel(v) || 'VIDEO';
+          thumb.replaceChild(ph, img);
+        }
+      };
       if (!isVideo && (!v.width || !v.height)) {
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -3656,13 +3763,11 @@
       }
       thumb.appendChild(img);
     } else if (isVideo) {
-      const fallbackVid = document.createElement('video');
-      fallbackVid.className = 'thumb-fallback-video';
-      fallbackVid.muted = true;
-      fallbackVid.playsInline = true;
-      fallbackVid.preload = 'metadata';
-      fallbackVid.src = `${v.video_url}#t=0.5`;
-      thumb.appendChild(fallbackVid);
+      // Never spawn raw <video> elements in the grid (exhausts HTTP/1.1 sockets & GPU decoders)
+      const ph = document.createElement('div');
+      ph.className = 'thumb-placeholder';
+      ph.textContent = getMediaFormatLabel(v) || 'VIDEO';
+      thumb.appendChild(ph);
     }
 
     if (isVideo) {
@@ -4237,6 +4342,7 @@
     el.playerModal.setAttribute('aria-hidden', 'true');
     setEditorOpen(false);
     state.activeVideoId = null;
+    pumpDurationQueue();
   }
 
   function renderEditorTags() {
@@ -4361,7 +4467,7 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || '封面儲存失敗');
       const item = state.videos.find(x => x.id === state.activeVideoId);
-      if (item) { item.cover_url = data.cover_url; item.has_cover = true; }
+      if (item) { item.cover_url = data.cover_url; item.thumb_url = data.cover_url; item.has_cover = true; }
       renderLibrary();
       showToast('已將目前畫面存成封面圖');
     } catch (err) {

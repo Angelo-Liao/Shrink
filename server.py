@@ -7,6 +7,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -18,8 +19,10 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 import urllib.parse
+import uuid
 import webbrowser
 import zipfile
 from http import HTTPStatus
@@ -27,10 +30,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+# Optional native accelerators (zero hard dependency: gracefully degrade if absent)
+try:
+    from PIL import Image as _PILImage, ImageOps as _PILImageOps  # type: ignore
+    HAS_PIL = True
+except Exception:
+    _PILImage = None
+    _PILImageOps = None
+    HAS_PIL = False
+
+try:
+    import cv2 as _cv2  # type: ignore
+    HAS_CV2 = True
+except Exception:
+    _cv2 = None
+    HAS_CV2 = False
+
 APP_VERSION = "0.9.0"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
+FFMPEG_BIN = shutil.which("ffmpeg")
+HAS_WIN_SHELL_THUMB = sys.platform == "win32"
+HAS_IMAGE_THUMB_ENGINE = HAS_PIL or HAS_SIPS or HAS_WIN_SHELL_THUMB
+HAS_VIDEO_THUMB_ENGINE = HAS_CV2 or (FFMPEG_BIN is not None) or HAS_WIN_SHELL_THUMB
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
+VIDEO_RANGE_CHUNK_INITIAL = 2 * 1024 * 1024   # 2 MB cap for open-ended Range: bytes=0-
+VIDEO_RANGE_CHUNK_STREAM = 4 * 1024 * 1024    # 4 MB cap for open-ended Range: bytes=N-
 CBZ_EXTS = {".cbz"}
 SUBTITLE_EXTS = {".ass", ".ssa", ".srt", ".vtt"}
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -547,58 +572,363 @@ def _parse_qt_meta_creation_date(meta_bytes: bytes) -> str | None:
     return None
 
 
-def _extract_mp4_recorded_at(path: Path) -> str | None:
-    """Fast-seek MP4/MOV/M4V headers to read embedded shooting timestamp (YYYY-MM-DD HH:MM:SS)."""
+def _extract_mp4_info(
+    path: Path, file_size: int | None = None
+) -> tuple[str | None, float | None, int | None, int | None]:
+    """Single-pass fast-seek MP4/MOV/M4V parser returning (recorded_at, duration_sec, width, height)."""
     try:
-        file_size = path.stat().st_size
+        if file_size is None:
+            file_size = path.stat().st_size
         if file_size < 16:
-            return None
+            return None, None, None, None
         mvhd_ts: str | None = None
         qt_ts: str | None = None
+        duration_sec: float | None = None
+        vid_w: int | None = None
+        vid_h: int | None = None
 
         with path.open("rb") as fp:
             for btype, bstart, bend in _iter_mp4_boxes(fp, 0, file_size):
                 if btype != b"moov":
                     continue
                 for ctype, cstart, cend in _iter_mp4_boxes(fp, bstart, bend):
-                    if ctype == b"mvhd" and cend - cstart >= 8:
+                    if ctype == b"mvhd" and cend - cstart >= 20:
                         fp.seek(cstart)
-                        head = fp.read(min(32, cend - cstart))
+                        head = fp.read(min(36, cend - cstart))
                         version = head[0]
                         creation_sec = 0
-                        if version == 0 and len(head) >= 8:
+                        timescale = 0
+                        dur_val = 0
+                        if version == 0 and len(head) >= 20:
                             creation_sec = struct.unpack(">I", head[4:8])[0]
-                        elif version == 1 and len(head) >= 12:
+                            timescale, dur_val = struct.unpack(">II", head[12:20])
+                        elif version == 1 and len(head) >= 32:
                             creation_sec = struct.unpack(">Q", head[4:12])[0]
+                            timescale, dur_val = struct.unpack(">IQ", head[20:32])
                         if creation_sec > QT_EPOCH_OFFSET:
                             unix_ts = creation_sec - QT_EPOCH_OFFSET
                             # Sanity range: 1990-01-01 to 2100-01-01
                             if 631152000 <= unix_ts <= 4102444800:
                                 dt = datetime.datetime.fromtimestamp(unix_ts)
                                 mvhd_ts = dt.strftime("%Y-%m-%d %H:%M:%S")
+                        if timescale > 0 and dur_val > 0:
+                            duration_sec = round(dur_val / timescale, 2)
                     elif ctype == b"meta" and (cend - cstart) <= 2_000_000:
                         fp.seek(cstart)
                         qt_ts = _parse_qt_meta_creation_date(fp.read(cend - cstart))
+                    elif ctype == b"trak" and vid_w is None:
+                        for ttype, tstart, tend in _iter_mp4_boxes(fp, cstart, cend):
+                            if ttype == b"tkhd" and tend - tstart >= 84:
+                                fp.seek(tstart)
+                                td = fp.read(min(96, tend - tstart))
+                                tver = td[0]
+                                off = 84 if tver == 1 else 72
+                                if len(td) >= off + 12:
+                                    tw = struct.unpack(">I", td[off + 4:off + 8])[0] >> 16
+                                    th = struct.unpack(">I", td[off + 8:off + 12])[0] >> 16
+                                    if tw > 0 and th > 0:
+                                        # Respect 90/270-degree display rotation matrix (a, b)
+                                        moff = off - 32
+                                        if moff >= 0:
+                                            a, b = struct.unpack(">ii", td[moff:moff + 8])
+                                            if a == 0 and b != 0:
+                                                tw, th = th, tw
+                                        vid_w, vid_h = tw, th
+                                break
                 break
 
-        return qt_ts or mvhd_ts
+        return (qt_ts or mvhd_ts), duration_sec, vid_w, vid_h
     except OSError:
-        return None
+        return None, None, None, None
 
 
-def extract_recorded_info(path: Path, stat: os.stat_result) -> tuple[str, str]:
-    """Return (recorded_at 'YYYY-MM-DD HH:MM:SS', source 'metadata'|'file')."""
+def _extract_mp4_recorded_at(path: Path) -> str | None:
+    recorded_at, _dur, _w, _h = _extract_mp4_info(path)
+    return recorded_at
+
+
+def extract_video_fast_info(
+    path: Path, stat: os.stat_result
+) -> tuple[str, str, float | None, int | None, int | None]:
+    """Return (recorded_at, recorded_source, duration, width, height) using fast header seek."""
+    dur: float | None = None
+    w: int | None = None
+    h: int | None = None
     if path.suffix.lower() in MP4_CONTAINER_EXTS:
-        embedded = _extract_mp4_recorded_at(path)
+        embedded, dur, w, h = _extract_mp4_info(path, stat.st_size)
         if embedded:
-            return embedded, "metadata"
+            return embedded, "metadata", dur, w, h
 
     # Fallback: prefer earlier of birthtime (macOS/Windows) and mtime
     ts = stat.st_mtime
     birth = getattr(stat, "st_birthtime", None)
     if isinstance(birth, (int, float)) and birth > 631152000:
         ts = min(ts, birth)
-    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"), "file"
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"), "file", dur, w, h
+
+
+def extract_recorded_info(path: Path, stat: os.stat_result) -> tuple[str, str]:
+    """Return (recorded_at 'YYYY-MM-DD HH:MM:SS', source 'metadata'|'file')."""
+    rec_at, rec_src, _d, _w, _h = extract_video_fast_info(path, stat)
+    return rec_at, rec_src
+
+
+# ── Cross-Platform High-Speed Thumbnail Helpers ──
+
+def _make_pil_thumb_bytes(src: Path | bytes, max_dim: int = THUMB_MAX_DIM, quality: int = 78) -> bytes | None:
+    if not HAS_PIL or _PILImage is None or _PILImageOps is None:
+        return None
+    try:
+        fp = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
+        with _PILImage.open(fp) as im:
+            im = _PILImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "L"):
+                im = im.convert("RGB")
+            elif im.mode == "L":
+                im = im.convert("RGB")
+            im.thumbnail((max_dim, max_dim), _PILImage.Resampling.BILINEAR)
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=quality)
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def _win_shell_thumb_jpeg(path: Path, max_dim: int = THUMB_MAX_DIM, quality: int = 78) -> bytes | None:
+    """Zero-dependency Windows Explorer native thumbnailer via IShellItemImageFactory."""
+    if not HAS_WIN_SHELL_THUMB or not (HAS_PIL or HAS_CV2):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ole32 = ctypes.windll.ole32
+        shell32 = ctypes.windll.shell32
+        gdi32 = ctypes.windll.gdi32
+        user32 = ctypes.windll.user32
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        class _SIZE(ctypes.Structure):
+            _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
+
+        class _BITMAP(ctypes.Structure):
+            _fields_ = [
+                ("bmType", wintypes.LONG),
+                ("bmWidth", wintypes.LONG),
+                ("bmHeight", wintypes.LONG),
+                ("bmWidthBytes", wintypes.LONG),
+                ("bmPlanes", wintypes.WORD),
+                ("bmBitsPixel", wintypes.WORD),
+                ("bmBits", ctypes.c_void_p),
+            ]
+
+        class _BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        u = uuid.UUID("{bcc18b79-ba16-442f-80c4-8a59c30c463b}")
+        iid = _GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+        sh_create = shell32.SHCreateItemFromParsingName
+        sh_create.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        sh_create.restype = ctypes.HRESULT
+
+        get_img_proto = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT, ctypes.c_void_p, _SIZE, ctypes.c_int, ctypes.POINTER(wintypes.HBITMAP)
+        )
+        rel_proto = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+
+        ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+        factory = ctypes.c_void_p()
+        hr = sh_create(str(path), None, ctypes.byref(iid), ctypes.byref(factory))
+        if hr != 0 or not factory:
+            return None
+
+        vtbl = ctypes.cast(ctypes.cast(factory, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        get_image = get_img_proto(vtbl[3])
+        release = rel_proto(vtbl[2])
+        hbm = wintypes.HBITMAP()
+        # SIIGBF_THUMBNAILONLY (0x08) | SIIGBF_RESIZETOFIT (0x00)
+        hr = get_image(factory, _SIZE(max_dim, max_dim), 0x08, ctypes.byref(hbm))
+        release(factory)
+        if hr != 0 or not hbm:
+            return None
+        try:
+            bm = _BITMAP()
+            gdi32.GetObjectW(hbm, ctypes.sizeof(bm), ctypes.byref(bm))
+            w, h = bm.bmWidth, bm.bmHeight
+            if w <= 0 or h <= 0:
+                return None
+            bmi = _BITMAPINFOHEADER()
+            bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+            bmi.biWidth = w
+            bmi.biHeight = -h
+            bmi.biPlanes = 1
+            bmi.biBitCount = 32
+            bmi.biCompression = 0  # BI_RGB
+            buf = ctypes.create_string_buffer(w * h * 4)
+            hdc = user32.GetDC(None)
+            gdi32.GetDIBits(hdc, hbm, 0, h, buf, ctypes.byref(bmi), 0)
+            user32.ReleaseDC(None, hdc)
+            if HAS_PIL and _PILImage is not None:
+                im = _PILImage.frombuffer("RGBA", (w, h), buf.raw, "raw", "BGRA", 0, 1).convert("RGB")
+                im.thumbnail((max_dim, max_dim), _PILImage.Resampling.BILINEAR)
+                out = io.BytesIO()
+                im.save(out, format="JPEG", quality=quality)
+                return out.getvalue()
+            if HAS_CV2 and _cv2 is not None:
+                import numpy as np  # type: ignore
+                arr = np.frombuffer(buf.raw, dtype=np.uint8).reshape((h, w, 4))[:, :, :3]
+                scale = min(max_dim / max(w, h), 1.0)
+                if scale < 1.0:
+                    arr = _cv2.resize(arr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=_cv2.INTER_AREA)
+                ok, enc = _cv2.imencode(".jpg", arr, [_cv2.IMWRITE_JPEG_QUALITY, quality])
+                return enc.tobytes() if ok else None
+            return None
+        finally:
+            gdi32.DeleteObject(hbm)
+    except Exception:
+        return None
+
+
+def _make_video_thumb_bytes(path: Path, max_dim: int = THUMB_MAX_DIM, quality: int = 78) -> bytes | None:
+    """Extract a crisp representative JPEG cover frame from a video file."""
+    # Priority 1: OpenCV FFmpeg (fast 1-frame keyframe decode, skips black intros)
+    if HAS_CV2 and _cv2 is not None:
+        cap = None
+        try:
+            cap = _cv2.VideoCapture(str(path), _cv2.CAP_FFMPEG)
+            if cap.isOpened():
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    # Skip black intro frames quickly using subsampled mean brightness
+                    if float(frame[::8, ::8].mean()) < 15.0:
+                        fps = cap.get(_cv2.CAP_PROP_FPS) or 30.0
+                        fc = cap.get(_cv2.CAP_PROP_FRAME_COUNT) or 0.0
+                        dur = fc / fps if fps > 0 else 0.0
+                        for target_ms in (min(12000.0, dur * 100.0), min(60000.0, dur * 250.0)):
+                            if target_ms <= 500.0:
+                                continue
+                            cap.set(_cv2.CAP_PROP_POS_MSEC, target_ms)
+                            ret2, frame2 = cap.read()
+                            if ret2 and frame2 is not None:
+                                frame = frame2
+                                if float(frame[::8, ::8].mean()) >= 15.0:
+                                    break
+                    fh, fw = frame.shape[:2]
+                    if fw > 0 and fh > 0:
+                        scale = min(max_dim / max(fw, fh), 1.0)
+                        if scale < 1.0:
+                            frame = _cv2.resize(
+                                frame,
+                                (max(1, int(fw * scale)), max(1, int(fh * scale))),
+                                interpolation=_cv2.INTER_AREA,
+                            )
+                        ok, enc = _cv2.imencode(".jpg", frame, [_cv2.IMWRITE_JPEG_QUALITY, quality])
+                        if ok:
+                            return enc.tobytes()
+        except Exception:
+            pass
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+    # Priority 2: ffmpeg CLI if present on PATH
+    if FFMPEG_BIN:
+        try:
+            proc = subprocess.run(
+                [
+                    FFMPEG_BIN,
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-ss", "2",
+                    "-i", str(path),
+                    "-frames:v", "1",
+                    "-vf", f"scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease",
+                    "-q:v", "5",
+                    "-f", "image2pipe",
+                    "-vcodec", "mjpeg",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                timeout=12,
+            )
+            if proc.returncode == 0 and len(proc.stdout) > 512:
+                return proc.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    # Priority 3: Windows native Shell thumbnailer
+    if HAS_WIN_SHELL_THUMB:
+        return _win_shell_thumb_jpeg(path, max_dim=max_dim, quality=quality)
+
+    return None
+
+
+def _resolve_fast_thumb_cache_dir(app_dir: Path) -> Path:
+    """Use fast local NVMe/SSD cache dir when running on Windows or from external volumes."""
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            return Path(local_app) / "Shrink" / "thumb_cache"
+    elif sys.platform == "darwin":
+        if str(app_dir).startswith("/Volumes/"):
+            return Path.home() / "Library" / "Caches" / "Shrink" / "thumb_cache"
+    return app_dir / ".thumb_cache"
+
+
+def _scandir_walk(root: Path):
+    """Fast recursive os.scandir walker yielding (folder_path, dir_names, file_entries_with_stat).
+    On Windows, DirEntry.stat() reuses FindFirstFile/FindNextFile metadata with ZERO extra syscalls.
+    """
+    stack: list[Path] = [root]
+    while stack:
+        folder = stack.pop()
+        subdirs: list[Path] = []
+        file_entries: list[tuple[Path, str, os.stat_result]] = []
+        try:
+            with os.scandir(folder) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith(".") or name.startswith("._"):
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if name not in IGNORED_DIRS:
+                                subdirs.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            st = entry.stat(follow_symlinks=False)
+                            file_entries.append((Path(entry.path), name, st))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        subdirs.sort(key=lambda p: p.name.lower())
+        yield folder, [d.name for d in subdirs], file_entries
+        # Push in reverse order so pop() visits subdirectories in sorted order
+        for d in reversed(subdirs):
+            stack.append(d)
 
 
 def pick_native_folder() -> dict[str, Any]:
@@ -784,16 +1114,23 @@ class LibraryStore:
         self.app_dir = app_dir.resolve()
         self.config_path = self.app_dir / "shrink_config.json"
         self.metadata_path = self.app_dir / "metadata.json"
-        self.thumb_cache_dir = self.app_dir / ".thumb_cache"
+        self.legacy_thumb_cache_dir = self.app_dir / ".thumb_cache"
+        self.thumb_cache_dir = _resolve_fast_thumb_cache_dir(self.app_dir)
         self._lock = threading.Lock()
         self.active_workspace: Path | None = None
-        self._recorded_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
+        self._video_info_cache: dict[tuple[str, float, int], tuple[str, str, float | None, int | None, int | None]] = {}
         self._img_info_cache: dict[tuple[str, float, int], tuple[int | None, int | None, str | None]] = {}
         self._cbz_cache: dict[tuple[str, int, int], list[str]] = {}
         self._sub_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
-        self._thumb_sem = threading.Semaphore(6)
+        self._meta_cache: dict[str, Any] | None = None
+        self._meta_cache_sig: tuple[int, int] | None = None
+        self._meta_dirty = False
+        self._meta_flush_timer: threading.Timer | None = None
+        self._thumb_sem = threading.Semaphore(4)
+        self._video_thumb_sem = threading.Semaphore(2)
         self._thumb_inflight: dict[str, threading.Lock] = {}
         self._thumb_inflight_guard = threading.Lock()
+        self._media_priority_until = 0.0
 
         if initial_dir is not None:
             self.select_workspace(str(initial_dir))
@@ -934,8 +1271,14 @@ class LibraryStore:
 
     def _load_metadata_unlocked(self) -> dict[str, Any]:
         if not self.metadata_path.exists():
+            if self._meta_cache is not None and self._meta_dirty:
+                return self._meta_cache
             return self._default_metadata()
         try:
+            st = self.metadata_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            if self._meta_cache is not None and (self._meta_dirty or self._meta_cache_sig == sig):
+                return self._meta_cache
             raw = json.loads(self.metadata_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 return self._default_metadata()
@@ -951,15 +1294,18 @@ class LibraryStore:
             workspaces = raw.get("workspaces")
             if not isinstance(workspaces, dict):
                 workspaces = {}
-            return {
+            parsed = {
                 "version": 2,
                 "tag_groups": tag_groups,
                 "workspace_tag_groups": ws_tag_groups,
                 "workspace_settings": ws_settings,
                 "workspaces": workspaces,
             }
+            self._meta_cache = parsed
+            self._meta_cache_sig = sig
+            return parsed
         except (OSError, json.JSONDecodeError):
-            return self._default_metadata()
+            return self._meta_cache if self._meta_cache is not None else self._default_metadata()
 
     def _get_workspace_settings(self, meta: dict[str, Any], ws_key: str) -> dict[str, Any]:
         ws_map = meta.get("workspace_settings", {})
@@ -1029,7 +1375,54 @@ class LibraryStore:
         return cleaned
 
     def _save_metadata_unlocked(self, data: dict[str, Any]) -> None:
+        if self._meta_flush_timer is not None:
+            self._meta_flush_timer.cancel()
+            self._meta_flush_timer = None
         self._write_json_atomic(self.metadata_path, data)
+        self._meta_cache = data
+        self._meta_dirty = False
+        try:
+            st = self.metadata_path.stat()
+            self._meta_cache_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._meta_cache_sig = None
+
+    def _schedule_metadata_flush_unlocked(self) -> None:
+        self._meta_dirty = True
+        if self._meta_flush_timer is not None:
+            self._meta_flush_timer.cancel()
+        timer = threading.Timer(1.5, self.flush_metadata)
+        timer.daemon = True
+        self._meta_flush_timer = timer
+        timer.start()
+
+    def flush_metadata(self) -> None:
+        with self._lock:
+            if not self._meta_dirty or self._meta_cache is None:
+                return
+            try:
+                self._save_metadata_unlocked(self._meta_cache)
+            except OSError:
+                pass
+
+    def note_media_activity(self) -> None:
+        """Signal that a user video stream/seek is active so background thumbs yield HDD I/O."""
+        self._media_priority_until = time.monotonic() + 0.35
+
+    def _yield_for_media_priority(self) -> None:
+        remaining = self._media_priority_until - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(remaining, 0.35))
+
+    def _find_cached_thumb(self, filename: str) -> Path | None:
+        primary = self.thumb_cache_dir / filename
+        if primary.exists():
+            return primary
+        if self.legacy_thumb_cache_dir != self.thumb_cache_dir:
+            legacy = self.legacy_thumb_cache_dir / filename
+            if legacy.exists():
+                return legacy
+        return None
 
     def _require_active_root(self) -> Path:
         root = self.get_active_root()
@@ -1053,6 +1446,17 @@ class LibraryStore:
         if mtime is not None:
             return f"/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
         return f"/thumb/{encoded}?w={ws_token}"
+
+    def _video_thumb_url(
+        self, ws_token: str, rel_posix: str, mtime: float | None = None, size: int | None = None
+    ) -> str:
+        encoded = urllib.parse.quote(rel_posix, safe="/")
+        parts = [f"w={ws_token}"]
+        if mtime is not None:
+            parts.append(f"v={int(mtime)}")
+        if size is not None:
+            parts.append(f"s={size}")
+        return f"/video-thumb/{encoded}?{'&'.join(parts)}"
 
     def _subtitle_url(self, ws_token: str, rel_posix: str, mtime: float) -> str:
         encoded = urllib.parse.quote(rel_posix, safe="/")
@@ -1141,19 +1545,21 @@ class LibraryStore:
         cache_key = hashlib.sha1(
             f"cbz|{target}|{stat.st_mtime_ns}|{stat.st_size}|{inner_name}|{THUMB_MAX_DIM}".encode("utf-8")
         ).hexdigest()[:24]
-        cached_path = self.thumb_cache_dir / f"{cache_key}.jpg"
-        if cached_path.exists():
+        cache_name = f"{cache_key}.jpg"
+        hit = self._find_cached_thumb(cache_name)
+        if hit is not None:
             try:
-                return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+                return hit.read_bytes(), "image/jpeg", HTTPStatus.OK
             except OSError:
                 pass
+        cached_path = self.thumb_cache_dir / cache_name
 
         raw_bytes, mime, code = self.read_cbz_page(raw_rel_cbz, inner_name)
         if raw_bytes is None:
             return None, mime, code
 
         ext = posixpath.splitext(inner_name)[1].lower()
-        if not HAS_SIPS or ext == ".gif" or len(raw_bytes) <= THUMB_SKIP_BYTES:
+        if not HAS_IMAGE_THUMB_ENGINE or ext == ".gif" or len(raw_bytes) <= THUMB_SKIP_BYTES:
             return raw_bytes, mime, HTTPStatus.OK
 
         with self._thumb_inflight_guard:
@@ -1163,43 +1569,58 @@ class LibraryStore:
                 self._thumb_inflight[cache_key] = key_lock
 
         with key_lock:
-            if cached_path.exists():
+            hit = self._find_cached_thumb(cache_name)
+            if hit is not None:
                 try:
-                    return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+                    return hit.read_bytes(), "image/jpeg", HTTPStatus.OK
                 except OSError:
                     pass
             self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
             tid = threading.get_ident()
-            src_tmp = self.thumb_cache_dir / f"{cache_key}.{tid}.src{ext or '.jpg'}"
             out_tmp = self.thumb_cache_dir / f"{cache_key}.{tid}.out.jpg"
-            try:
-                src_tmp.write_bytes(raw_bytes)
+
+            # Fast in-process PIL path (Windows & macOS, ~10ms, zero subprocess)
+            if HAS_PIL:
                 with self._thumb_sem:
-                    proc = subprocess.run(
-                        [
-                            "/usr/bin/sips",
-                            "-Z", str(THUMB_MAX_DIM),
-                            "-s", "format", "jpeg",
-                            "-s", "formatOptions", "76",
-                            str(src_tmp),
-                            "--out", str(out_tmp),
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=15,
-                    )
-                if proc.returncode == 0 and out_tmp.exists() and out_tmp.stat().st_size > 0:
-                    os.replace(out_tmp, cached_path)
-                    return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            finally:
-                for p in (src_tmp, out_tmp):
-                    if p.exists():
-                        try:
-                            p.unlink()
-                        except OSError:
-                            pass
+                    thumb_bytes = _make_pil_thumb_bytes(raw_bytes, THUMB_MAX_DIM, 76)
+                if thumb_bytes:
+                    try:
+                        out_tmp.write_bytes(thumb_bytes)
+                        os.replace(out_tmp, cached_path)
+                    except OSError:
+                        pass
+                    return thumb_bytes, "image/jpeg", HTTPStatus.OK
+
+            if HAS_SIPS:
+                src_tmp = self.thumb_cache_dir / f"{cache_key}.{tid}.src{ext or '.jpg'}"
+                try:
+                    src_tmp.write_bytes(raw_bytes)
+                    with self._thumb_sem:
+                        proc = subprocess.run(
+                            [
+                                "/usr/bin/sips",
+                                "-Z", str(THUMB_MAX_DIM),
+                                "-s", "format", "jpeg",
+                                "-s", "formatOptions", "76",
+                                str(src_tmp),
+                                "--out", str(out_tmp),
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=15,
+                        )
+                    if proc.returncode == 0 and out_tmp.exists() and out_tmp.stat().st_size > 0:
+                        os.replace(out_tmp, cached_path)
+                        return cached_path.read_bytes(), "image/jpeg", HTTPStatus.OK
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    for p in (src_tmp, out_tmp):
+                        if p.exists():
+                            try:
+                                p.unlink()
+                            except OSError:
+                                pass
         return raw_bytes, mime, HTTPStatus.OK
 
     def _get_image_info_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None, str | None]:
@@ -1227,15 +1648,17 @@ class LibraryStore:
             return None, HTTPStatus.NOT_FOUND
 
         suffix = target.suffix.lower()
-        if not HAS_SIPS or suffix == ".gif" or stat.st_size <= THUMB_SKIP_BYTES:
+        if not HAS_IMAGE_THUMB_ENGINE or suffix == ".gif" or stat.st_size <= THUMB_SKIP_BYTES:
             return target, HTTPStatus.OK
 
         cache_key = hashlib.sha1(
             f"{target}|{stat.st_mtime_ns}|{stat.st_size}|{THUMB_MAX_DIM}".encode("utf-8")
         ).hexdigest()[:24]
-        cached_path = self.thumb_cache_dir / f"{cache_key}.jpg"
-        if cached_path.exists():
-            return cached_path, HTTPStatus.OK
+        cache_name = f"{cache_key}.jpg"
+        hit = self._find_cached_thumb(cache_name)
+        if hit is not None:
+            return hit, HTTPStatus.OK
+        cached_path = self.thumb_cache_dir / cache_name
 
         with self._thumb_inflight_guard:
             key_lock = self._thumb_inflight.get(cache_key)
@@ -1244,28 +1667,45 @@ class LibraryStore:
                 self._thumb_inflight[cache_key] = key_lock
 
         with key_lock:
-            if cached_path.exists():
-                return cached_path, HTTPStatus.OK
+            hit = self._find_cached_thumb(cache_name)
+            if hit is not None:
+                return hit, HTTPStatus.OK
             self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
             tmp_path = self.thumb_cache_dir / f"{cache_key}.{threading.get_ident()}.tmp.jpg"
             with self._thumb_sem:
                 try:
-                    proc = subprocess.run(
-                        [
-                            "/usr/bin/sips",
-                            "-Z", str(THUMB_MAX_DIM),
-                            "-s", "format", "jpeg",
-                            "-s", "formatOptions", "76",
-                            str(target),
-                            "--out", str(tmp_path),
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=15,
-                    )
-                    if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
-                        os.replace(tmp_path, cached_path)
-                        return cached_path, HTTPStatus.OK
+                    # Fast in-process PIL path (Windows & macOS, ~10ms)
+                    if HAS_PIL:
+                        thumb_bytes = _make_pil_thumb_bytes(target, THUMB_MAX_DIM, 76)
+                        if thumb_bytes:
+                            tmp_path.write_bytes(thumb_bytes)
+                            os.replace(tmp_path, cached_path)
+                            return cached_path, HTTPStatus.OK
+
+                    if HAS_SIPS:
+                        proc = subprocess.run(
+                            [
+                                "/usr/bin/sips",
+                                "-Z", str(THUMB_MAX_DIM),
+                                "-s", "format", "jpeg",
+                                "-s", "formatOptions", "76",
+                                str(target),
+                                "--out", str(tmp_path),
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=15,
+                        )
+                        if proc.returncode == 0 and tmp_path.exists() and tmp_path.stat().st_size > 0:
+                            os.replace(tmp_path, cached_path)
+                            return cached_path, HTTPStatus.OK
+
+                    if HAS_WIN_SHELL_THUMB:
+                        thumb_bytes = _win_shell_thumb_jpeg(target, THUMB_MAX_DIM, 76)
+                        if thumb_bytes:
+                            tmp_path.write_bytes(thumb_bytes)
+                            os.replace(tmp_path, cached_path)
+                            return cached_path, HTTPStatus.OK
                 except (OSError, subprocess.TimeoutExpired):
                     pass
                 finally:
@@ -1275,6 +1715,61 @@ class LibraryStore:
                         except OSError:
                             pass
             return target, HTTPStatus.OK
+
+    def get_or_create_video_thumbnail(self, raw_rel_path: str) -> tuple[Path | None, int]:
+        """Return a fast SSD-cached ~20KB JPEG cover frame for a video file."""
+        if not HAS_VIDEO_THUMB_ENGINE:
+            return None, HTTPStatus.NOT_FOUND
+
+        target, status_code = self.resolve_media_path(raw_rel_path)
+        if target is None:
+            return None, status_code
+
+        try:
+            stat = target.stat()
+        except OSError:
+            return None, HTTPStatus.NOT_FOUND
+
+        cache_key = hashlib.sha1(
+            f"vid|{target}|{stat.st_mtime_ns}|{stat.st_size}|{THUMB_MAX_DIM}".encode("utf-8")
+        ).hexdigest()[:24]
+        cache_name = f"v_{cache_key}.jpg"
+        hit = self._find_cached_thumb(cache_name)
+        if hit is not None:
+            return hit, HTTPStatus.OK
+        cached_path = self.thumb_cache_dir / cache_name
+
+        with self._thumb_inflight_guard:
+            key_lock = self._thumb_inflight.get(cache_name)
+            if key_lock is None:
+                key_lock = threading.Lock()
+                self._thumb_inflight[cache_name] = key_lock
+
+        with key_lock:
+            hit = self._find_cached_thumb(cache_name)
+            if hit is not None:
+                return hit, HTTPStatus.OK
+            # Yield briefly if a user video stream/seek just started so playback never stutters
+            self._yield_for_media_priority()
+            self.thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.thumb_cache_dir / f"v_{cache_key}.{threading.get_ident()}.tmp.jpg"
+            with self._video_thumb_sem:
+                self._yield_for_media_priority()
+                try:
+                    thumb_bytes = _make_video_thumb_bytes(target, THUMB_MAX_DIM, 78)
+                    if thumb_bytes:
+                        tmp_path.write_bytes(thumb_bytes)
+                        os.replace(tmp_path, cached_path)
+                        return cached_path, HTTPStatus.OK
+                except OSError:
+                    pass
+                finally:
+                    if tmp_path.exists():
+                        try:
+                            tmp_path.unlink()
+                        except OSError:
+                            pass
+            return None, HTTPStatus.NOT_FOUND
 
     def _pick_folder_cover(self, images: list[Path], video_stem: str) -> Path | None:
         if not images:
@@ -1409,18 +1904,11 @@ class LibraryStore:
 
         items: list[dict[str, Any]] = []
 
-        for current_root, dirnames, filenames in os.walk(video_root):
-            dirnames[:] = sorted(
-                d for d in dirnames if not d.startswith(".") and d not in IGNORED_DIRS
-            )
-            folder = Path(current_root)
+        for folder, _dirnames, file_entries in _scandir_walk(video_root):
             is_root = folder == video_root
 
-            visible_files = [
-                folder / f
-                for f in filenames
-                if not f.startswith(".") and not f.startswith("._")
-            ]
+            stat_map: dict[Path, os.stat_result] = {p: st for p, _name, st in file_entries}
+            visible_files = [p for p, _name, _st in file_entries]
             video_files = sorted(
                 [p for p in visible_files if p.suffix.lower() in VIDEO_EXTS],
                 key=lambda p: _natural_sort_key(p.name),
@@ -1457,7 +1945,7 @@ class LibraryStore:
                             pass
                 for fp in font_candidates:
                     try:
-                        fst = fp.stat()
+                        fst = stat_map.get(fp) or fp.stat()
                         frel = self._rel_posix(video_root, fp)
                         folder_fonts.append({
                             "name": fp.stem,
@@ -1470,19 +1958,21 @@ class LibraryStore:
             used_cover_paths: set[Path] = set()
 
             for vf in video_files:
-                try:
-                    stat = vf.stat()
-                except OSError:
-                    continue
+                stat = stat_map.get(vf)
+                if stat is None:
+                    try:
+                        stat = vf.stat()
+                    except OSError:
+                        continue
 
                 rel_id = self._rel_posix(video_root, vf)
                 file_date = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
                 cache_key = (str(vf), stat.st_mtime, stat.st_size)
-                cached_rec = self._recorded_cache.get(cache_key)
-                if cached_rec is None:
-                    cached_rec = extract_recorded_info(vf, stat)
-                    self._recorded_cache[cache_key] = cached_rec
-                recorded_at, recorded_source = cached_rec
+                cached_vinfo = self._video_info_cache.get(cache_key)
+                if cached_vinfo is None:
+                    cached_vinfo = extract_video_fast_info(vf, stat)
+                    self._video_info_cache[cache_key] = cached_vinfo
+                recorded_at, recorded_source, mp4_dur, mp4_w, mp4_h = cached_vinfo
                 recorded_date = recorded_at[:10]
 
                 entry_meta = self._resolve_entry_meta(
@@ -1542,26 +2032,28 @@ class LibraryStore:
 
                 duration = entry_meta.get("duration")
                 if not isinstance(duration, (int, float)) or duration <= 0:
-                    duration = None
+                    duration = mp4_dur
 
                 width = entry_meta.get("width")
                 height = entry_meta.get("height")
                 if not isinstance(width, int) or width <= 0:
-                    width = None
+                    width = mp4_w
                 if not isinstance(height, int) or height <= 0:
-                    height = None
+                    height = mp4_h
 
                 cover_url = None
                 thumb_url = None
                 if cover_path is not None:
                     try:
-                        cover_mtime = cover_path.stat().st_mtime
+                        cov_st = stat_map.get(cover_path) or cover_path.stat()
                         cover_rel = self._rel_posix(video_root, cover_path)
-                        cover_url = self._media_url(ws_token, cover_rel, cover_mtime)
-                        thumb_url = self._thumb_url(ws_token, cover_rel, cover_mtime)
+                        cover_url = self._media_url(ws_token, cover_rel, cov_st.st_mtime)
+                        thumb_url = self._thumb_url(ws_token, cover_rel, cov_st.st_mtime)
                     except OSError:
                         cover_url = None
                         thumb_url = None
+                elif HAS_VIDEO_THUMB_ENGINE:
+                    thumb_url = self._video_thumb_url(ws_token, rel_id, stat.st_mtime, stat.st_size)
 
                 matched_subs: list[dict[str, str]] = []
                 if subtitle_files:
@@ -1571,7 +2063,7 @@ class LibraryStore:
                         s_stem_l = sf.stem.lower()
                         if s_stem_l == v_stem_l or s_stem_l.startswith(v_prefix_l):
                             try:
-                                sst = sf.stat()
+                                sst = stat_map.get(sf) or sf.stat()
                                 srel = self._rel_posix(video_root, sf)
                                 suffix_lbl = sf.stem[len(vf.stem) + 1:] if len(sf.stem) > len(vf.stem) else ""
                                 matched_subs.append({
@@ -1627,10 +2119,12 @@ class LibraryStore:
                     total_bytes = 0
                     latest_mtime = 0.0
                     for img in remaining_images:
-                        try:
-                            st = img.stat()
-                        except OSError:
-                            continue
+                        st = stat_map.get(img)
+                        if st is None:
+                            try:
+                                st = img.stat()
+                            except OSError:
+                                continue
                         total_bytes += st.st_size
                         if st.st_mtime > latest_mtime:
                             latest_mtime = st.st_mtime
@@ -1718,10 +2212,12 @@ class LibraryStore:
                 elif remaining_images:
                     rel_folder_str = "" if is_root else self._rel_posix(video_root, folder)
                     for img in remaining_images:
-                        try:
-                            st = img.stat()
-                        except OSError:
-                            continue
+                        st = stat_map.get(img)
+                        if st is None:
+                            try:
+                                st = img.stat()
+                            except OSError:
+                                continue
                         rel_img = self._rel_posix(video_root, img)
                         photo_id = f"photo:{rel_img}"
                         entry_meta = self._resolve_entry_meta(
@@ -1788,10 +2284,12 @@ class LibraryStore:
 
             if enable_cbz and cbz_files:
                 for cbz_path in cbz_files:
-                    try:
-                        st = cbz_path.stat()
-                    except OSError:
-                        continue
+                    st = stat_map.get(cbz_path)
+                    if st is None:
+                        try:
+                            st = cbz_path.stat()
+                        except OSError:
+                            continue
                     inner_pages = self._list_cbz_pages_cached(cbz_path, st)
                     if not inner_pages:
                         continue
@@ -1956,12 +2454,20 @@ class LibraryStore:
             meta = self._load_metadata_unlocked()
             ws_bucket = meta["workspaces"].setdefault(ws_key, {})
             entry = ws_bucket.setdefault(video_id, {})
+            changed = False
             if has_dur:
-                entry["duration"] = round(float(duration), 2)
+                new_dur = round(float(duration), 2)
+                if entry.get("duration") != new_dur:
+                    entry["duration"] = new_dur
+                    changed = True
             if has_res:
-                entry["width"] = int(width)
-                entry["height"] = int(height)
-            self._save_metadata_unlocked(meta)
+                if entry.get("width") != int(width) or entry.get("height") != int(height):
+                    entry["width"] = int(width)
+                    entry["height"] = int(height)
+                    changed = True
+            if changed:
+                self._meta_cache = meta
+                self._schedule_metadata_flush_unlocked()
 
     def save_cover(self, video_id: str, image_data: str) -> str:
         video_root = self._require_active_root()
@@ -2307,8 +2813,16 @@ class LibraryStore:
         return None, HTTPStatus.NOT_FOUND
 
 
+class ShrinkHTTPServer(ThreadingHTTPServer):
+    """High-throughput local HTTP/1.1 server tuned for Windows loopback & large video libraries."""
+    request_queue_size = 128
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class ShrinkRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     store: LibraryStore
     index_path: Path
 
@@ -2343,6 +2857,9 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/thumb/"):
             self._serve_thumb(parsed.path[len("/thumb/"):], head_only=True)
+            return
+        if parsed.path.startswith("/video-thumb/"):
+            self._serve_video_thumb(parsed.path[len("/video-thumb/"):], head_only=True)
             return
         if parsed.path.startswith("/cbz-thumb/"):
             self._serve_cbz(parsed.path[len("/cbz-thumb/"):], parsed.query, thumb=True, head_only=True)
@@ -2392,6 +2909,10 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/thumb/"):
             self._serve_thumb(path[len("/thumb/"):], head_only=False)
+            return
+
+        if path.startswith("/video-thumb/"):
+            self._serve_video_thumb(path[len("/video-thumb/"):], head_only=False)
             return
 
         if path.startswith("/media/"):
@@ -2540,6 +3061,27 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return
 
+    def _serve_video_thumb(self, raw_rel_path: str, head_only: bool = False) -> None:
+        target, status_code = self.store.get_or_create_video_thumbnail(raw_rel_path)
+        if target is None:
+            self.send_error(status_code)
+            return
+        try:
+            data = target.read_bytes()
+        except OSError:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+
     def _serve_media(self, raw_rel_path: str, head_only: bool = False) -> None:
         target, status_code = self.store.resolve_media_path(raw_rel_path)
         if target is None:
@@ -2550,6 +3092,10 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         mime_type, _ = mimetypes.guess_type(str(target))
         if not mime_type:
             mime_type = EXTRA_MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
+
+        is_video_stream = mime_type.startswith("video/")
+        if is_video_stream and not head_only:
+            self.store.note_media_activity()
 
         range_header = self.headers.get("Range")
         start = 0
@@ -2567,6 +3113,11 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
                         start = int(start_str)
                         if end_str:
                             end = min(file_size - 1, int(end_str))
+                        elif is_video_stream and file_size > VIDEO_RANGE_CHUNK_STREAM:
+                            # Cap open-ended Range: bytes=start- so Keep-Alive sockets reuse cleanly
+                            # and seeking on huge HDD files never wastes gigabytes of read-ahead I/O.
+                            cap = VIDEO_RANGE_CHUNK_INITIAL if start == 0 else VIDEO_RANGE_CHUNK_STREAM
+                            end = min(file_size - 1, start + cap - 1)
                     if start > end or start >= file_size:
                         self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                         self.send_header("Content-Range", f"bytes */{file_size}")
@@ -2593,9 +3144,9 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         if head_only:
             return
 
-        chunk_size = 262144
+        chunk_size = 524288  # 512 KB chunks for fast sequential HDD throughput
         try:
-            with target.open("rb") as fp:
+            with target.open("rb", buffering=1048576) as fp:
                 fp.seek(start)
                 remaining = content_length
                 while remaining > 0:
@@ -2604,7 +3155,7 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
 
 
@@ -2644,15 +3195,29 @@ def main() -> None:
     ShrinkRequestHandler.index_path = app_dir / "index.html"
 
     port = find_free_port(args.port)
-    server = ThreadingHTTPServer(("127.0.0.1", port), ShrinkRequestHandler)
+    server = ShrinkHTTPServer(("127.0.0.1", port), ShrinkRequestHandler)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
 
     active_ws = store.get_active_root()
+    engines: list[str] = []
+    if HAS_PIL:
+        engines.append("PIL")
+    elif HAS_SIPS:
+        engines.append("sips")
+    if HAS_CV2:
+        engines.append("OpenCV-FFmpeg")
+    elif FFMPEG_BIN:
+        engines.append("ffmpeg")
+    elif HAS_WIN_SHELL_THUMB:
+        engines.append("WinShell")
+
     print("=" * 56)
     print(f"  Shrink v{APP_VERSION} 已啟動：{url}")
     print(f"  目前工作區　：{active_ws if active_ws else '尚未指定（請於網頁介面選擇資料夾）'}")
     print(f"  資料庫目錄　：{app_dir}")
+    print(f"  縮圖快取區　：{store.thumb_cache_dir}")
+    print(f"  加速引擎　　：{', '.join(engines) if engines else '標準模式'}")
     print("  （僅限本機連線，完全離線；按 Ctrl+C 或關閉視窗結束）")
     print("=" * 56)
 
@@ -2664,6 +3229,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n已停止 Shrink。")
     finally:
+        store.flush_metadata()
         server.server_close()
 
 

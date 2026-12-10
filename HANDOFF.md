@@ -128,7 +128,8 @@ Shrink/
 | `POST` | `/api/item/reset` | 清除項目 `{ id }` 的自訂標題／日期／標籤／備註／封面（不動原檔，並標記 `_reset` 防回溯誤復原） |
 | `POST` | `/api/item/trash` | 安全移至系統垃圾桶／資源回收筒 `{ id }`（macOS Finder / Windows Recycle Bin，絕不永久刪除） |
 | `GET/HEAD` | `/media/<rel_path>` | 串流原始影片、原圖與字型檔；**支援 HTTP `Range` (`206`)**、路徑穿越防護與 macOS NFC/NFD 容錯 |
-| `GET/HEAD` | `/thumb/<rel_path>` | 回傳 `.thumb_cache/` 內的 560px 輕量縮圖（`immutable` 長效快取） |
+| `GET/HEAD` | `/thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 輕量圖片縮圖（`immutable` 長效快取；支援 `PIL` / `sips` / WinShell） |
+| `GET/HEAD` | `/video-thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 影片封面抽幀縮圖（~20KB JPEG，自動跳過全黑片頭；支援 `cv2` / `ffmpeg` / WinShell） |
 | `GET/HEAD` | `/cbz/<rel_cbz>?p=<inner>` | 免解壓直接串流 `.cbz` 內原始頁面圖片 |
 | `GET/HEAD` | `/cbz-thumb/<rel_cbz>?p=<inner>` | 回傳 `.cbz` 單頁的本機快取縮圖 |
 | `GET` | `/subtitle/<rel_path>` | 解析 `.ass` / `.ssa` / `.srt` / `.vtt`（支援 UTF-8/UTF-16/Big5/GB18030）並回傳結構化樣式與字幕時間軸 |
@@ -156,10 +157,14 @@ Shrink/
   - `group_image_folders` 開啟時，才將含圖片的子資料夾合併成一本本「漫畫／圖集」卡片。
   - `enable_cbz` 為獨立開關，專門免解壓讀取 `.cbz` 漫畫檔。
 - **網格比例規則**：影片維持 `16:9`；散裝照片統一鎖定 `4:3`（避免直照撐出整排空白洞，點開閱讀器仍為完整原比例）；漫畫／圖集封面採自適應比例（直式書本／橫式相簿）。
-- **拍攝時間讀取**：純 Python 快速尋址解析 MP4/MOV/M4V 的 QuickTime `com.apple.quicktime.creationdate` 與 `mvhd`，支援拍攝年份篩選、拍攝年月分組與拍攝時間排序。
+- **純 Python 單次掃描影片中繼資料**：掃描改用 `os.scandir`（Windows 零額外 `stat` 呼叫），解析 MP4/MOV/M4V 的 `moov` 時一次取得拍攝時間（`com.apple.quicktime.creationdate` / `mvhd`）、**片長（`mvhd`）與解析度含直拍旋轉（`tkhd`）**，免除瀏覽器逐一開片探測。
 - **照片 EXIF 拍攝時間**：JPEG 以串流尋址讀取標記（不再受 64 KB 檔頭限制，超大 EXIF/XMP/ICC 也能讀到 SOF 尺寸），依序採用 `DateTimeOriginal` → `DateTimeDigitized` → `DateTime`；無 EXIF 時退回檔案建立／修改時間中較早者。項目回傳 `recorded_source`（`exif` / `metadata` / `file`）與 `has_custom_date`。
-- **顯示日期來源（設定頁）**：「拍攝日期優先（預設）」／「跟隨排序自動切換」／「檔案修改日期」；使用者自訂日期永遠優先顯示。網格縮圖（`/thumb/` 560px）載入後**不可**覆寫照片原始解析度。
-- **百倍相片載入加速**：HTTP/1.1 Keep-Alive ＋ macOS `sips -Z 560` 本機 `.thumb_cache/` ＋ 純 Python 檔頭原圖尺寸讀取（含 JPEG EXIF 方向並避開 XMP 覆蓋）＋ `content-visibility: auto`。
+- **顯示日期來源（設定頁）**：「拍攝日期優先（預設）」／「跟隨排序自動切換」／「檔案修改日期」；使用者自訂日期永遠優先顯示。網格縮圖（`/thumb/`、`/video-thumb/` 560px）載入後**不可**覆寫原始解析度。
+- **百倍相片與超大型影片庫載入加速**：
+  - **網格零 `<video>` 元件**：無封面影片一律透過 `/video-thumb/` 取得 ~20KB 靜態 JPEG（搭配 `loading="lazy"`），絕不在網格塞大量 `<video>` 導致瀏覽器 6 連線塞爆與顯卡解碼器耗盡。
+  - **本機 SSD 縮圖快取分離**：在 Windows（`%LOCALAPPDATA%\Shrink\thumb_cache`）或從 macOS `/Volumes/` 外接碟執行時（`~/Library/Caches/Shrink/thumb_cache`），可拋棄式縮圖快取自動放本機 SSD，唯讀回退檢查舊 `.thumb_cache/`；`shrink_config.json` 與 `metadata.json` 仍留存於 Shrink 自身目錄（且 `metadata.json` 採記憶體快取＋探測寫入 1.5s 防抖合併）。
+  - **高吞吐串流與 I/O 禮讓**：`ShrinkHTTPServer`（`request_queue_size=128`、`daemon_threads=True`、`disable_nagle_algorithm=True`），影片開放式 `Range` 請求分段為 2MB／4MB 以維持 Keep-Alive 連線複用；背景影片縮圖限制 2 併發且遇到 `/media/` 影片串流時主動讓路。
+  - **懸停預覽引擎**：`preload="auto"`、已知片長直接 `#t=` 跳轉第一精華片段、等 `playing` 才啟動 5 秒倒數；預覽與播放期間暫停背景探測佇列。
 
 ### Windows 相容性注意事項
 - **啟動腳本換行**：`點我開啟_Win.bat` 若被存成 LF 換行，cmd.exe 會解析錯亂、雙擊閃退（曾發生過）。已加 `.gitattributes` 保護；在 Mac 編輯此檔時務必維持 CRLF。

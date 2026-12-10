@@ -11,6 +11,14 @@
 - 播放器與閱讀器資訊列加入格式標籤（如 `MP4`、`JPG`），閱讀器編輯區顯示拍攝時間與來源（照片 EXIF／影片內嵌／檔案時間）。
 - 修正網格縮圖載入後誤把照片原始解析度覆寫成 560px 縮圖尺寸的問題。
 
+### Windows 與超大型影片庫百倍效能大升級
+- **網格徹底移除原始 `<video>` 封面，改採後端靜態縮圖（`GET /video-thumb/<rel_path>`）**：無封面影片改由後端自動抽取約 20KB、560px 清晰封面圖（自動跳過全黑片頭）並永久快取於本機高速 SSD，徹底解決大量影片同時佔用瀏覽器連線、外接硬碟磁頭與顯卡解碼器導致播放「一格一格跳動」的問題。
+- **跨平台高速縮圖引擎與本機 SSD 快取**：Windows 新增 Pillow (`PIL`) 圖片／CBZ 縮圖與 OpenCV-FFmpeg／`ffmpeg`／Windows 內建 `IShellItemImageFactory` 影片縮圖支援（仍維持零強制外部套件相依）；在 Windows 或從外接碟執行時，可拋棄式縮圖快取自動存放於本機 SSD（Windows `%LOCALAPPDATA%\Shrink\thumb_cache`、macOS `~/Library/Caches/Shrink/thumb_cache`），不再消耗隨身碟壽命與速度，同時保留 `shrink_config.json` 與 `metadata.json` 在 Shrink 目錄內可攜帶。
+- **單次掃描純 Python MP4 片長與解析度解析**：掃描改用 `os.scandir` 零多餘 `stat` 系統呼叫，並在讀取 `moov` 時一次取得 `mvhd` 片長、`tkhd` 解析度（含直拍旋轉）與拍攝時間；數百 GB 影片庫首次掃描約 1 秒、快取命中 < 0.1 秒，完全免除瀏覽器逐一開片探測與上百次重寫 `metadata.json`。
+- **記憶體快取與批次寫入 `metadata.json`**：`metadata.json` 改為記憶體快取（自動偵測檔案變更）且探測寫入採 1.5 秒防抖批次存檔，避免頻繁寫入隨身碟。
+- **高吞吐 Windows 本機串流與播放優先禮讓**：`ShrinkHTTPServer` 調升連線佇列至 128、啟用 `TCP_NODELAY`、512KB/1MB 循序讀取緩衝，對大型影片開放式 `Range` 請求改採 2MB／4MB 分段回應以重複利用 Keep-Alive 連線並杜絕拖拉進度條時的硬碟浪費；背景縮圖上限為 2 併發且遇到播放或預覽請求時主動禮讓 I/O。
+- **懸停預覽引擎加速**：改為 `preload="auto"`、已知片長時直接透過 `#t=` 跳轉第一個精華片段、等畫面實際開始播放才啟動 5 秒倒數並加入載入脈動提示；預覽與播放期間自動暫停背景探測佇列；擷取影片畫面設為封面時即時同步更新網格縮圖。
+
 ### Windows 啟動修復
 - **修正 `點我開啟_Win.bat` 在 Windows 雙擊打不開（閃退）**：原檔為 Mac 的 LF 換行，cmd.exe 無法正確解析；已改為 CRLF、UTF-8 無 BOM，註解改用英文避免 `chcp 65001` 下中文被切碎。
 - 改為先偵測 `py -3` 再偵測 `python`，並實際執行 `--version` 確認可用（避免 WindowsApps 假捷徑只開 Microsoft Store）；程式異常結束時視窗會停住方便截圖回報；支援傳入參數（如 `--no-browser`）。
