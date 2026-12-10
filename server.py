@@ -232,104 +232,176 @@ def parse_subtitle_file(path: Path) -> dict[str, Any]:
     return {"ok": True, "format": ext.lstrip("."), "styles": styles, "cues": cues}
 
 
-def _read_jpeg_exif_orientation(app1: bytes) -> int:
-    """Parse EXIF orientation tag (1..8) from a JPEG APP1 segment."""
+EXIF_DATE_RE = re.compile(r"^(\d{4})[:\-](\d{2})[:\-](\d{2})[ T](\d{2}:\d{2}:\d{2})")
+
+
+def _read_exif_ascii(tiff: bytes, endian: str, count: int, val_bytes: bytes) -> str | None:
+    if count <= 0 or count > 64:
+        return None
+    if count <= 4:
+        raw = val_bytes[:count]
+    else:
+        off = struct.unpack(endian + "I", val_bytes)[0]
+        if off + count > len(tiff):
+            return None
+        raw = tiff[off:off + count]
+    text = raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+    m = EXIF_DATE_RE.match(text)
+    if not m:
+        return None
+    year = int(m.group(1))
+    if not (1970 <= year <= 2100):
+        return None
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}"
+
+
+def _parse_jpeg_exif(app1: bytes) -> tuple[int, str | None]:
+    """Parse EXIF orientation (1..8) and shooting timestamp (YYYY-MM-DD HH:MM:SS) from APP1."""
     if len(app1) < 14 or not app1.startswith(b"Exif\x00\x00"):
-        return 1
+        return 1, None
     tiff = app1[6:]
     if len(tiff) < 8:
-        return 1
+        return 1, None
     endian = "<" if tiff[:2] == b"II" else (">" if tiff[:2] == b"MM" else None)
     if endian is None:
-        return 1
+        return 1, None
     ifd_off = struct.unpack(endian + "I", tiff[4:8])[0]
     if ifd_off + 2 > len(tiff):
-        return 1
+        return 1, None
+
+    orientation = 1
+    dt_ifd0: str | None = None
+    exif_ifd_off: int | None = None
+
     num_entries = struct.unpack(endian + "H", tiff[ifd_off:ifd_off + 2])[0]
     pos = ifd_off + 2
-    for _ in range(min(num_entries, 64)):
+    for _ in range(min(num_entries, 128)):
         if pos + 12 > len(tiff):
             break
-        tag = struct.unpack(endian + "H", tiff[pos:pos + 2])[0]
+        tag, ftype, count = struct.unpack(endian + "HHI", tiff[pos:pos + 8])
+        val_bytes = tiff[pos + 8:pos + 12]
         if tag == 0x0112:  # Orientation
-            return struct.unpack(endian + "H", tiff[pos + 8:pos + 10])[0]
+            orientation = struct.unpack(endian + "H", val_bytes[:2])[0]
+        elif tag == 0x0132 and ftype == 2:  # DateTime
+            dt_ifd0 = _read_exif_ascii(tiff, endian, count, val_bytes)
+        elif tag == 0x8769:  # ExifIFDPointer
+            exif_ifd_off = struct.unpack(endian + "I", val_bytes)[0]
         pos += 12
-    return 1
+
+    dt_orig: str | None = None
+    dt_digit: str | None = None
+    if exif_ifd_off is not None and exif_ifd_off + 2 <= len(tiff):
+        sub_entries = struct.unpack(endian + "H", tiff[exif_ifd_off:exif_ifd_off + 2])[0]
+        spos = exif_ifd_off + 2
+        for _ in range(min(sub_entries, 128)):
+            if spos + 12 > len(tiff):
+                break
+            tag, ftype, count = struct.unpack(endian + "HHI", tiff[spos:spos + 8])
+            val_bytes = tiff[spos + 8:spos + 12]
+            if tag == 0x9003 and ftype == 2:  # DateTimeOriginal
+                dt_orig = _read_exif_ascii(tiff, endian, count, val_bytes)
+            elif tag == 0x9004 and ftype == 2:  # DateTimeDigitized
+                dt_digit = _read_exif_ascii(tiff, endian, count, val_bytes)
+            spos += 12
+
+    return orientation, (dt_orig or dt_digit or dt_ifd0)
+
+
+JPEG_SOF_MARKERS = {
+    0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+    0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+}
+
+
+def read_image_info(path: Path) -> tuple[int | None, int | None, str | None]:
+    """Fast header-seeking image reader (< 0.1 ms) returning (width, height, exif_recorded_at)."""
+    try:
+        with path.open("rb") as fp:
+            sig = fp.read(32)
+            if len(sig) < 12:
+                return None, None, None
+
+            # PNG
+            if sig[:8] == b"\x89PNG\r\n\x1a\n" and len(sig) >= 24 and sig[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", sig[16:24])
+                return (w, h, None) if (w > 0 and h > 0) else (None, None, None)
+
+            # GIF
+            if sig[:6] in (b"GIF87a", b"GIF89a"):
+                w, h = struct.unpack("<HH", sig[6:10])
+                return (w, h, None) if (w > 0 and h > 0) else (None, None, None)
+
+            # WebP
+            if sig[:4] == b"RIFF" and sig[8:12] == b"WEBP":
+                chunk = sig[12:16]
+                if chunk == b"VP8X" and len(sig) >= 30:
+                    w = 1 + int.from_bytes(sig[24:27], "little")
+                    h = 1 + int.from_bytes(sig[27:30], "little")
+                    return w, h, None
+                if chunk == b"VP8 " and len(sig) >= 30:
+                    w = struct.unpack("<H", sig[26:28])[0] & 0x3FFF
+                    h = struct.unpack("<H", sig[28:30])[0] & 0x3FFF
+                    return (w, h, None) if (w > 0 and h > 0) else (None, None, None)
+                if chunk == b"VP8L" and len(sig) >= 25:
+                    bits = struct.unpack("<I", sig[21:25])[0]
+                    w = (bits & 0x3FFF) + 1
+                    h = ((bits >> 14) & 0x3FFF) + 1
+                    return w, h, None
+                return None, None, None
+
+            # JPEG: stream/seek markers so huge EXIF/XMP/ICC headers (> 64 KB) never truncate SOF!
+            if sig[:2] == b"\xff\xd8":
+                fp.seek(2)
+                orientation = 1
+                exif_dt: str | None = None
+                parsed_exif = False
+                for _ in range(512):
+                    b = fp.read(1)
+                    if not b:
+                        break
+                    if b != b"\xff":
+                        continue
+                    while b == b"\xff":
+                        b = fp.read(1)
+                        if not b:
+                            return None, None, exif_dt
+                    marker = b[0]
+                    if marker in (0xD9, 0xDA):  # EOI or SOS (scan data starts)
+                        break
+                    if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
+                        continue
+                    len_bytes = fp.read(2)
+                    if len(len_bytes) < 2:
+                        break
+                    seg_len = struct.unpack(">H", len_bytes)[0]
+                    if seg_len < 2:
+                        break
+                    payload_len = seg_len - 2
+                    if marker == 0xE1 and not parsed_exif and payload_len <= 262144:
+                        app1 = fp.read(payload_len)
+                        if app1.startswith(b"Exif\x00\x00"):
+                            orientation, exif_dt = _parse_jpeg_exif(app1)
+                            parsed_exif = True
+                    elif marker in JPEG_SOF_MARKERS:
+                        sof = fp.read(min(5, payload_len))
+                        if len(sof) >= 5:
+                            h, w = struct.unpack(">HH", sof[1:5])
+                            if w > 0 and h > 0:
+                                if orientation in (5, 6, 7, 8):
+                                    return h, w, exif_dt
+                                return w, h, exif_dt
+                        break
+                    else:
+                        fp.seek(payload_len, os.SEEK_CUR)
+                return None, None, exif_dt
+        return None, None, None
+    except OSError:
+        return None, None, None
 
 
 def read_image_dimensions(path: Path) -> tuple[int | None, int | None]:
-    """Fast header-only image dimension reader (< 0.1 ms) for JPEG/PNG/GIF/WebP."""
-    try:
-        with path.open("rb") as fp:
-            head = fp.read(65536)
-        if len(head) < 24:
-            return None, None
-
-        # PNG
-        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-            w, h = struct.unpack(">II", head[16:24])
-            return (w, h) if (w > 0 and h > 0) else (None, None)
-
-        # GIF
-        if head[:6] in (b"GIF87a", b"GIF89a"):
-            w, h = struct.unpack("<HH", head[6:10])
-            return (w, h) if (w > 0 and h > 0) else (None, None)
-
-        # WebP
-        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
-            chunk = head[12:16]
-            if chunk == b"VP8X" and len(head) >= 30:
-                w = 1 + int.from_bytes(head[24:27], "little")
-                h = 1 + int.from_bytes(head[27:30], "little")
-                return w, h
-            if chunk == b"VP8 " and len(head) >= 30:
-                w = struct.unpack("<H", head[26:28])[0] & 0x3FFF
-                h = struct.unpack("<H", head[28:30])[0] & 0x3FFF
-                return (w, h) if (w > 0 and h > 0) else (None, None)
-            if chunk == b"VP8L" and len(head) >= 25:
-                bits = struct.unpack("<I", head[21:25])[0]
-                w = (bits & 0x3FFF) + 1
-                h = ((bits >> 14) & 0x3FFF) + 1
-                return w, h
-
-        # JPEG (with EXIF Orientation support)
-        if head[:2] == b"\xff\xd8":
-            orientation = 1
-            pos = 2
-            limit = len(head)
-            while pos + 4 <= limit:
-                if head[pos] != 0xFF:
-                    pos += 1
-                    continue
-                while pos < limit and head[pos] == 0xFF:
-                    pos += 1
-                if pos >= limit:
-                    break
-                marker = head[pos]
-                pos += 1
-                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
-                    continue
-                if pos + 2 > limit:
-                    break
-                seg_len = struct.unpack(">H", head[pos:pos + 2])[0]
-                if seg_len < 2 or pos + seg_len > limit:
-                    break
-                if marker == 0xE1:  # APP1 (only update if EXIF, ignore XMP)
-                    app1_data = head[pos + 2:pos + seg_len]
-                    if app1_data.startswith(b"Exif\x00\x00"):
-                        orientation = _read_jpeg_exif_orientation(app1_data)
-                elif marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-                    if pos + 7 <= limit:
-                        h, w = struct.unpack(">HH", head[pos + 3:pos + 7])
-                        if w > 0 and h > 0:
-                            if orientation in (5, 6, 7, 8):
-                                return h, w
-                            return w, h
-                    break
-                pos += seg_len
-        return None, None
-    except OSError:
-        return None, None
+    w, h, _dt = read_image_info(path)
+    return w, h
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".ogv"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"}
@@ -716,7 +788,7 @@ class LibraryStore:
         self._lock = threading.Lock()
         self.active_workspace: Path | None = None
         self._recorded_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
-        self._dim_cache: dict[tuple[str, float, int], tuple[int | None, int | None]] = {}
+        self._img_info_cache: dict[tuple[str, float, int], tuple[int | None, int | None, str | None]] = {}
         self._cbz_cache: dict[tuple[str, int, int], list[str]] = {}
         self._sub_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._thumb_sem = threading.Semaphore(6)
@@ -1130,14 +1202,18 @@ class LibraryStore:
                             pass
         return raw_bytes, mime, HTTPStatus.OK
 
-    def _get_image_dims_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None]:
+    def _get_image_info_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None, str | None]:
         key = (str(path), stat.st_mtime, stat.st_size)
-        cached = self._dim_cache.get(key)
+        cached = self._img_info_cache.get(key)
         if cached is not None:
             return cached
-        dims = read_image_dimensions(path)
-        self._dim_cache[key] = dims
-        return dims
+        info = read_image_info(path)
+        self._img_info_cache[key] = info
+        return info
+
+    def _get_image_dims_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None]:
+        w, h, _dt = self._get_image_info_cached(path, stat)
+        return w, h
 
     def get_or_create_thumbnail(self, raw_rel_path: str) -> tuple[Path | None, int]:
         """Return a fast ~25KB cached JPEG thumbnail path (or original if tiny/unsupported)."""
@@ -1523,6 +1599,7 @@ class LibraryStore:
                         "fonts": folder_fonts if matched_subs else [],
                         "date": display_date,
                         "file_date": file_date,
+                        "has_custom_date": bool(isinstance(custom_date, str) and custom_date.strip()),
                         "recorded_at": recorded_at,
                         "recorded_date": recorded_date,
                         "recorded_source": recorded_source,
@@ -1651,10 +1728,21 @@ class LibraryStore:
                             videos_meta, fallback_index, photo_id, "photo", img.name, st.st_size
                         )
                         file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
-                        recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
                         img_url = self._media_url(ws_token, rel_img, st.st_mtime)
                         thumb_url = self._thumb_url(ws_token, rel_img, st.st_mtime)
-                        img_w, img_h = self._get_image_dims_cached(img, st)
+                        img_w, img_h, exif_dt = self._get_image_info_cached(img, st)
+                        if exif_dt:
+                            recorded_at = exif_dt
+                            recorded_date = exif_dt[:10]
+                            recorded_source = "exif"
+                        else:
+                            ts = st.st_mtime
+                            birth = getattr(st, "st_birthtime", None)
+                            if isinstance(birth, (int, float)) and birth > 631152000:
+                                ts = min(ts, birth)
+                            recorded_at = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+                            recorded_date = recorded_at[:10]
+                            recorded_source = "file"
                         default_title = img.stem
                         title = (
                             entry_meta.get("title")
@@ -1662,11 +1750,8 @@ class LibraryStore:
                             else default_title
                         )
                         custom_date = entry_meta.get("custom_date")
-                        display_date = (
-                            custom_date
-                            if isinstance(custom_date, str) and custom_date.strip()
-                            else file_date
-                        )
+                        has_custom_date = bool(isinstance(custom_date, str) and custom_date.strip())
+                        display_date = custom_date if has_custom_date else file_date
                         tags = entry_meta.get("tags", [])
                         if not isinstance(tags, list):
                             tags = []
@@ -1688,9 +1773,10 @@ class LibraryStore:
                                 "page_count": 1,
                                 "date": display_date,
                                 "file_date": file_date,
+                                "has_custom_date": has_custom_date,
                                 "recorded_at": recorded_at,
-                                "recorded_date": file_date,
-                                "recorded_source": "file",
+                                "recorded_date": recorded_date,
+                                "recorded_source": recorded_source,
                                 "size_bytes": st.st_size,
                                 "duration": None,
                                 "width": img_w,

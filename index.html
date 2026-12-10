@@ -2613,6 +2613,17 @@
 
         <div class="setting-block">
           <div class="setting-label-row">
+            <span class="setting-title">顯示日期來源</span>
+          </div>
+          <div class="preset-row" id="dateDisplayPresets">
+            <button type="button" class="preset-btn" data-datedisplay="recorded">拍攝日期優先（EXIF／影片內嵌）</button>
+            <button type="button" class="preset-btn" data-datedisplay="auto">跟隨排序自動切換</button>
+            <button type="button" class="preset-btn" data-datedisplay="file">檔案修改日期</button>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label-row">
             <span class="setting-title">字體風格</span>
           </div>
           <div class="preset-row" id="fontFamilyPresets">
@@ -2769,6 +2780,7 @@
     cardGap: (() => { const v = parseInt(localStorage.getItem('shrink_card_gap') ?? '16', 10); return Number.isFinite(v) ? v : 16; })(),
     cardFields: loadCardFields(),
     textFit: localStorage.getItem('shrink_text_fit') || 'ellipsis',
+    dateDisplay: localStorage.getItem('shrink_date_display') || 'recorded',
     fontFamily: localStorage.getItem('shrink_font') || 'sans',
     fontScale: parseFloat(localStorage.getItem('shrink_font_scale') || '1') || 1,
     cardStyle: localStorage.getItem('shrink_card_style') || 'pixel',
@@ -2839,6 +2851,7 @@
     cardGapPresets: document.getElementById('cardGapPresets'),
     cardFieldsPresets: document.getElementById('cardFieldsPresets'),
     textFitPresets: document.getElementById('textFitPresets'),
+    dateDisplayPresets: document.getElementById('dateDisplayPresets'),
     fontFamilyPresets: document.getElementById('fontFamilyPresets'),
     fontScalePresets: document.getElementById('fontScalePresets'),
     btnResetDisplay: document.getElementById('btnResetDisplay'),
@@ -3036,6 +3049,7 @@
     localStorage.setItem('shrink_card_gap', String(gap));
     localStorage.setItem('shrink_card_fields', JSON.stringify(state.cardFields));
     localStorage.setItem('shrink_text_fit', state.textFit);
+    localStorage.setItem('shrink_date_display', state.dateDisplay);
     localStorage.setItem('shrink_font', state.fontFamily);
     localStorage.setItem('shrink_font_scale', String(state.fontScale));
     localStorage.setItem('shrink_card_style', state.cardStyle);
@@ -3074,6 +3088,11 @@
     if (el.textFitPresets) {
       el.textFitPresets.querySelectorAll('.preset-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.textfit === state.textFit);
+      });
+    }
+    if (el.dateDisplayPresets) {
+      el.dateDisplayPresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.datedisplay === state.dateDisplay);
       });
     }
     if (el.fontFamilyPresets) {
@@ -3266,11 +3285,22 @@
     }
   }
 
+  function getDisplayDateLabel(v) {
+    if (v.has_custom_date && v.date) return v.date;
+    if (state.dateDisplay === 'recorded') return v.recorded_date || v.date;
+    if (state.dateDisplay === 'file') return v.file_date || v.date;
+    const useRecorded = state.sortBy.startsWith('recorded_') || state.groupBy === 'recorded_month';
+    return (useRecorded && v.recorded_date) ? v.recorded_date : v.date;
+  }
+
   function formatCardMeta(v, full = false) {
     const f = full ? DEFAULT_CARD_FIELDS : state.cardFields;
-    const useRecorded = state.sortBy.startsWith('recorded_') || state.groupBy === 'recorded_month';
-    const dateLabel = (useRecorded && v.recorded_date) ? v.recorded_date : v.date;
+    const dateLabel = getDisplayDateLabel(v);
     const parts = [];
+    if (full) {
+      const fmt = getMediaFormatLabel(v);
+      if (fmt) parts.push(fmt);
+    }
     if (f.date && dateLabel) parts.push(dateLabel);
     if (f.res && v.width && v.height) parts.push(`${v.width}×${v.height}`);
     if (f.size) {
@@ -3604,18 +3634,22 @@
       img.alt = v.title;
       img.loading = 'lazy';
       img.decoding = 'async';
+      const isThumbUrl = displayCover.startsWith('/thumb/') || displayCover.startsWith('/cbz-thumb/');
       if (!isVideo && (!v.width || !v.height)) {
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
             if (state.gridRatio === 'natural') applyNaturalRatio(img.naturalWidth, img.naturalHeight);
             else if (mt === 'comic') applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
-            v.width = img.naturalWidth;
-            v.height = img.naturalHeight;
-            const m = card.querySelector('.card-meta');
-            if (m) {
-              const txt = formatCardMeta(v);
-              m.textContent = txt;
-              m.title = txt;
+            // Never overwrite original photo dimensions with 560px thumbnail dimensions
+            if (!isThumbUrl) {
+              v.width = img.naturalWidth;
+              v.height = img.naturalHeight;
+              const m = card.querySelector('.card-meta');
+              if (m) {
+                const txt = formatCardMeta(v);
+                m.textContent = txt;
+                m.title = txt;
+              }
             }
           }
         };
@@ -4096,7 +4130,10 @@
 
   function renderPlayerInfo(v) {
     el.playerTitle.textContent = v.title;
-    const parts = [v.date];
+    const parts = [];
+    const fmt = getMediaFormatLabel(v);
+    if (fmt) parts.push(fmt);
+    parts.push(getDisplayDateLabel(v));
     if (v.width && v.height) parts.push(`${v.width}×${v.height}`);
     if (v.duration) parts.push(formatDuration(v.duration));
     const sz = formatSize(v.size_bytes);
@@ -4290,6 +4327,7 @@
       if (v) {
         v.title = payload.title || v.default_title;
         v.date = payload.custom_date || v.file_date;
+        v.has_custom_date = Boolean(payload.custom_date);
         v.tags = [...payload.tags];
         v.description = payload.description;
         renderPlayerInfo(v);
@@ -4524,11 +4562,18 @@
     el.rEditDate.value = item.date;
     el.rEditDesc.value = item.description || '';
     state.readerEditingTags = [...(item.tags || [])];
-    el.rEditFileInfo.textContent = item.is_cbz
+    const shootSrc = item.recorded_source === 'exif'
+      ? '照片 EXIF 拍攝時間'
+      : item.recorded_source === 'metadata'
+        ? '影片內嵌拍攝時間'
+        : '檔案時間';
+    const shootLine = item.recorded_at ? `\nSHOOT: ${item.recorded_at} (${shootSrc})` : '';
+    el.rEditFileInfo.textContent = (item.is_cbz
       ? `CBZ: ${item.filename} (${item.page_count} 頁 · ${formatSize(item.size_bytes)})`
       : item.media_type === 'comic'
         ? `FOLDER: ${item.folder} (${item.page_count} 頁 · ${formatSize(item.size_bytes)})`
-        : `FILE: ${item.filename} (${formatSize(item.size_bytes)})`;
+        : `FILE: ${item.filename} (${formatSize(item.size_bytes)})`) + shootLine;
+    el.rEditFileInfo.style.whiteSpace = 'pre-line';
     renderReaderEditorTags();
   }
 
@@ -4671,6 +4716,7 @@
       if (item) {
         item.title = payload.title || item.default_title;
         item.date = payload.custom_date || item.file_date;
+        item.has_custom_date = Boolean(payload.custom_date);
         item.tags = [...payload.tags];
         item.description = payload.description;
         el.readerTitle.textContent = item.title;
@@ -5322,6 +5368,21 @@
     state.textFit = btn.dataset.textfit;
     applyDisplayPrefs();
   });
+  el.dateDisplayPresets.addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    state.dateDisplay = btn.dataset.datedisplay;
+    applyDisplayPrefs();
+    renderLibrary();
+    if (state.activeVideoId) {
+      const v = state.videos.find(x => x.id === state.activeVideoId);
+      if (v) renderPlayerInfo(v);
+    }
+    if (state.readerItemId) {
+      const it = state.videos.find(x => x.id === state.readerItemId);
+      if (it) el.readerMetaSummary.textContent = formatCardMeta(it, true);
+    }
+  });
   el.fontFamilyPresets.addEventListener('click', e => {
     const btn = e.target.closest('.preset-btn');
     if (!btn) return;
@@ -5340,6 +5401,7 @@
     state.cardGap = 16;
     state.cardFields = { ...DEFAULT_CARD_FIELDS };
     state.textFit = 'ellipsis';
+    state.dateDisplay = 'recorded';
     state.fontFamily = 'sans';
     state.fontScale = 1;
     applyDisplayPrefs();
