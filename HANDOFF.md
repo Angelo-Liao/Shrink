@@ -7,15 +7,17 @@
 ## 1. 專案現況與核心約束
 
 - **專案名稱**：Shrink（私人離線生活影片、相片與漫畫瀏覽器）
-- **現行版本**：`v0.8.1`（Git `main` 分支已對齊最新穩定版；已建立 `.gitignore` 保護隱私資料）
+- **現行版本**：`v0.9.0`（Git `main` 分支已對齊最新穩定版；已建立 `.gitignore` 保護隱私資料）
 - **使用者環境**：macOS（Apple Silicon MacBook Air，預設瀏覽器為 Chrome，常瀏覽外接硬碟如 `/Volumes/AngeloPhoto/...`）
-- **溝通偏好**：使用者非技術背景，回覆請用**自然口語、清楚易懂的說明**，不需解釋底層技術細節。
+- **溝通偏好**：
+  - **一律使用繁體中文回覆**（使用者常以語音輸入，轉出文字可能是簡體中文，除非明確要求，否則一律以繁體中文作答）。
+  - 使用者非技術背景，回覆請用**自然口語、清楚易懂的說明**，不需解釋底層技術細節。
 - **核心不可違反約束**：
   1. **絕對不可自動修改、更名或移動使用者的原始檔案**（除非未來使用者明確點選並二次確認專屬操作）。
   2. **不汙染外部裝置**：所有設定（`shrink_config.json`）、中繼資料（`metadata.json`）與高速縮圖快取（`.thumb_cache/`）皆集中存在 Shrink 自身目錄，瀏覽外接硬碟或他人 USB 時絕不在對方硬碟建立設定檔（僅在主動點擊「擷取畫面為封面」時才存封面圖）。
   3. **100% 離線運作**：`index.html` 不可引入任何外部 CDN 或網路字體。
   4. **零外部套件相依（Python 版）**：`server.py` 僅使用 Python 3 標準函式庫（可呼叫 macOS 內建 `osascript`、`sips` 與 Windows 內建 PowerShell）。
-  5. **極致效能與零延遲**：維持百部影片＋大量高解析度相片捲動的極速流暢度，所有重資源（字幕、字型、全解析度大圖、影片預覽）一律**按需載入**。
+  5. **極致效能與零延遲（技術不設限）**：維持百部影片＋大量高解析度相片捲動的極速流暢度與高 UI/UX 品質是最高目標，所有重資源（字幕、字型、全解析度大圖、影片預覽）一律**按需載入**；未來若功能增多觸及效能天花板，使用者完全接受更換程式語言或重構底層，只要表面體驗與資料無縫維持一致即可。
 
 ---
 
@@ -103,6 +105,10 @@ Shrink/
 | `POST` | `/api/video/duration` | 快取影片的 `duration`、`width`、`height` |
 | `POST` | `/api/video/cover` | 接收 `{ id, image_data }`（JPEG data URL），存檔並更新封面路徑 |
 | `POST` | `/api/comic/cover` | 為資料夾漫畫或 `.cbz` 指定 `{ id, cover_rel }` 作為封面（僅寫入 `metadata.json`，不改原檔） |
+| `POST` | `/api/item/reveal` | 在系統檔案總管中顯示並選取項目 `{ id }`（macOS `open -R` / Windows `explorer /select,`） |
+| `POST` | `/api/item/rename` | 修改實際檔名／資料夾名 `{ id, new_stem }`（鎖定副檔名並自動遷移 `metadata.json`） |
+| `POST` | `/api/item/reset` | 清除項目 `{ id }` 的自訂標題／日期／標籤／備註／封面（不動原檔，並標記 `_reset` 防回溯誤復原） |
+| `POST` | `/api/item/trash` | 安全移至系統垃圾桶／資源回收筒 `{ id }`（macOS Finder / Windows Recycle Bin，絕不永久刪除） |
 | `GET/HEAD` | `/media/<rel_path>` | 串流原始影片、原圖與字型檔；**支援 HTTP `Range` (`206`)**、路徑穿越防護與 macOS NFC/NFD 容錯 |
 | `GET/HEAD` | `/thumb/<rel_path>` | 回傳 `.thumb_cache/` 內的 560px 輕量縮圖（`immutable` 長效快取） |
 | `GET/HEAD` | `/cbz/<rel_cbz>?p=<inner>` | 免解壓直接串流 `.cbz` 內原始頁面圖片 |
@@ -139,11 +145,9 @@ Shrink/
 ## 6. 已討論但尚未實作的候選待辦 (Backlog)
 
 以下項目曾與使用者討論過，可視後續需求接續開發：
-1. **單檔管理操作**（已評估不影響流暢度，待使用者確認是否加入編輯區底部）：
-   - 一鍵「重置（Reset）」清除自訂標題／標籤／封面恢復原狀
-   - 鎖定副檔名的「修改實際檔名（Rename）」並同步遷移 `metadata.json`
-   - 附二次確認的「移到系統垃圾桶（macOS Finder / Windows 資源回收筒）」
-2. **「選擇任意圖片作為封面」按鈕**：除了從播放畫面擷取外，直接挑選本機圖片指定為影片封面。
-3. **小相機 `.AVI`（Motion JPEG）支援**：純 Python 抽出 MJPG 幀當封面＋解析度／片長，並加「用本機播放器（QuickTime/IINA/VLC）開啟」備援按鈕；或選配安裝 `ffmpeg` 自動即時轉碼串流。
-4. **iPhone `.HEIC` / `.HEIF` 照片支援**：透過 macOS `sips` 自動轉縮圖與瀏覽用 JPEG（不改原檔）。
-5. **Phase 3（選配）**：將後端重寫為 Rust 雙平台獨立執行檔，維持與本文件相同的 REST API 與 `metadata.json` 格式。
+1. **批次多選工具列**：在網格開啟多選模式，支援一次勾選多張照片／多部影片批次貼標籤或批次移到系統垃圾桶。
+2. **影片瞬間書籤（時間點筆記）**：播放影片時隨時記下關鍵秒數與短筆記，點擊即可直接跳轉該瞬間。
+3. **「選擇任意圖片作為封面」按鈕**：除了從播放畫面擷取外，直接挑選本機圖片指定為影片封面。
+4. **小相機 `.AVI`（Motion JPEG）支援**：純 Python 抽出 MJPG 幀當封面＋解析度／片長，並加「用本機播放器（QuickTime/IINA/VLC）開啟」備援按鈕；或選配安裝 `ffmpeg` 自動即時轉碼串流。
+5. **iPhone `.HEIC` / `.HEIF` 照片支援**：透過 macOS `sips` 自動轉縮圖與瀏覽用 JPEG（不改原檔）。
+6. **Phase 3（選配）**：將後端重寫為 Rust 雙平台獨立執行檔，維持與本文件相同的 REST API 與 `metadata.json` 格式。

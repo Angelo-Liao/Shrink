@@ -90,6 +90,13 @@
     flex-shrink: 0;
   }
 
+  .icon-slot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
   /* ── Custom Pixel Scrollbars ── */
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-track { background: var(--sidebar-bg); }
@@ -222,9 +229,9 @@
   .tree-item {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     width: 100%;
-    padding: 6px 8px;
+    padding: 6px 8px 6px 6px;
     margin-bottom: 2px;
     border: 2px solid transparent;
     background: transparent;
@@ -250,7 +257,7 @@
   }
 
   .tree-caret {
-    width: 14px;
+    width: 11px;
     height: 14px;
     display: grid;
     place-items: center;
@@ -261,7 +268,7 @@
   }
 
   .tree-caret.open { transform: rotate(90deg); }
-  .tree-caret.leaf { visibility: hidden; }
+  .tree-caret.leaf { display: none; }
 
   .tree-label {
     flex: 1;
@@ -579,7 +586,8 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    max-width: 1020px;
+    width: 100%;
+    max-width: none;
   }
 
   .card {
@@ -613,6 +621,7 @@
   .view-list .thumb-wrap {
     width: 264px;
     max-width: 40%;
+    aspect-ratio: 16 / 9 !important;
     border-bottom: none;
     border-right: 2px solid var(--border);
   }
@@ -716,30 +725,25 @@
     gap: 8px;
   }
 
-  /* Crisp High-Density Readable Typography for Titles & Descriptions */
+  /* Crisp High-Density Single-Line Typography for Titles & Meta */
   .card-title {
-    font-size: calc(15px * var(--font-scale));
+    font-size: calc(14.5px * var(--font-scale));
     font-weight: 650;
-    line-height: 1.44;
+    line-height: 1.4;
     color: var(--text);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    white-space: nowrap;
     overflow: hidden;
-    word-break: break-word;
+    text-overflow: ellipsis;
   }
 
   .view-list .card-title { font-size: calc(16.5px * var(--font-scale)); }
 
-  /* Card Info Density Presets */
-  body[data-density="compact"] .card-body { padding: 8px 10px 9px; gap: 3px; }
-  body[data-density="compact"] .card-title { font-size: calc(13.5px * var(--font-scale)); -webkit-line-clamp: 1; }
-  body[data-density="compact"] .card-meta { font-size: calc(10.5px * var(--font-scale)); }
-  body[data-density="compact"] .card-desc { display: none; }
-  body[data-density="compact"] .card-tags { display: none; }
-
-  body[data-density="comfortable"] .card-body { padding: 15px 17px 16px; gap: 8px; }
-  body[data-density="comfortable"] .card-desc { -webkit-line-clamp: 3; }
+  /* Card Info Visibility & Single-Line Text Fit */
+  .card-body.is-empty { display: none; }
+  .card-meta:empty { display: none; }
+  body[data-text-fit="shrink"] .card-body { container-type: inline-size; }
+  body[data-text-fit="shrink"] .card-title { font-size: clamp(10px, 6cqw, calc(14.5px * var(--font-scale))); }
+  body[data-text-fit="shrink"] .card-meta { font-size: clamp(8.5px, 4.3cqw, calc(11.5px * var(--font-scale))); }
 
   .card-edit-btn {
     position: absolute;
@@ -827,6 +831,9 @@
     font-family: var(--font-mono);
     font-size: calc(11.5px * var(--font-scale));
     color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .card-desc {
@@ -1277,6 +1284,154 @@
     word-break: break-all;
     line-height: 1.5;
   }
+
+  .file-mgmt-box {
+    border-top: 2px dashed var(--border);
+    padding-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .file-mgmt-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-faint);
+    letter-spacing: 0.04em;
+  }
+  .file-mgmt-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .mgmt-btn {
+    height: 30px;
+    padding: 0 9px;
+    border: 2px solid var(--border-strong);
+    background: var(--bg);
+    box-shadow: 2px 2px 0 var(--pixel-shadow);
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mgmt-btn:hover { color: var(--text); border-color: var(--accent); background: var(--surface); }
+  .mgmt-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 var(--pixel-shadow); }
+  .mgmt-btn.danger { color: #B44133; border-color: rgba(180, 65, 51, 0.45); }
+  .mgmt-btn.danger:hover { background: #B44133; color: #fff; border-color: #8E2C21; }
+  [data-theme="dark"] .mgmt-btn.danger { color: #E58C80; border-color: rgba(229, 140, 128, 0.42); }
+  [data-theme="dark"] .mgmt-btn.danger:hover { background: #C44A3D; color: #fff; border-color: #E58C80; }
+
+  /* ── File Action Dialog Modal (Rename / Reset / Trash) ── */
+  #fileActionModal { z-index: 150; }
+  .action-modal {
+    width: min(460px, 100%);
+    background: var(--surface-elevated);
+    border: 2px solid var(--border-strong);
+    box-shadow: 6px 6px 0 var(--pixel-shadow-strong);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .action-modal-head {
+    padding: 13px 16px;
+    border-bottom: 2px solid var(--border);
+    background: var(--sidebar-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .action-modal-title { font-size: 14.5px; font-weight: 700; color: var(--text); }
+  .action-modal-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .action-modal-msg { font-size: 13.5px; color: var(--text); line-height: 1.55; }
+  .action-modal-target {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--bg);
+    border: 2px solid var(--border);
+    padding: 8px 10px;
+    word-break: break-all;
+    white-space: pre-line;
+    line-height: 1.5;
+  }
+  .rename-input-row {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+  }
+  .rename-input-row input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border: 2px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+  }
+  .rename-input-row input:focus { border-color: var(--accent); }
+  .ext-lock-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 11px;
+    border: 2px solid var(--border-strong);
+    border-left: none;
+    background: var(--sidebar-bg);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    user-select: none;
+  }
+  .action-modal-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.5;
+    background: var(--bg);
+    border-left: 3px solid var(--pine);
+    padding: 7px 10px;
+  }
+  .action-modal-hint.warn { border-left-color: #C44A3D; }
+  .action-modal-foot {
+    padding: 12px 16px;
+    border-top: 2px solid var(--border);
+    background: var(--sidebar-bg);
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+  .danger-btn {
+    height: 36px;
+    padding: 0 16px;
+    border: 2px solid #8E2C21;
+    background: #C44A3D;
+    box-shadow: 3px 3px 0 var(--pixel-shadow);
+    color: #fff;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+  }
+  .danger-btn:hover { background: #A9382C; }
+  .danger-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--pixel-shadow); }
+  .danger-btn:disabled, .primary-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
   .editor-footer { margin-top: auto; display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
 
@@ -1952,7 +2107,7 @@
     <div class="sidebar-brand" id="brandReset" title="回到目前工作區全部影片">
       <div class="brand-top">
         <svg class="px-icon brand-wordmark" viewBox="0 0 31 7" width="124" height="28" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M1 0h3v1h-3zM0 1h1v1h-1zM4 1h1v1h-1zM0 2h1v1h-1zM1 3h3v1h-3zM4 4h1v1h-1zM0 5h1v1h-1zM4 5h1v1h-1zM1 6h3v1h-3zM6 0h1v1h-1zM6 1h1v1h-1zM6 2h4v1h-4zM6 3h1v1h-1zM10 3h1v1h-1zM6 4h1v1h-1zM10 4h1v1h-1zM6 5h1v1h-1zM10 5h1v1h-1zM6 6h1v1h-1zM10 6h1v1h-1zM12 2h1v1h-1zM14 2h2v1h-2zM12 3h2v1h-2zM12 4h1v1h-1zM12 5h1v1h-1zM12 6h1v1h-1zM18 0h1v1h-1zM17 2h2v1h-2zM18 3h1v1h-1zM18 4h1v1h-1zM18 5h1v1h-1zM17 6h3v1h-3zM21 2h4v1h-4zM21 3h1v1h-1zM25 3h1v1h-1zM21 4h1v1h-1zM25 4h1v1h-1zM21 5h1v1h-1zM25 5h1v1h-1zM21 6h1v1h-1zM25 6h1v1h-1zM27 0h1v1h-1zM27 1h1v1h-1zM27 2h1v1h-1zM30 2h1v1h-1zM27 3h1v1h-1zM29 3h1v1h-1zM27 4h2v1h-2zM27 5h1v1h-1zM29 5h1v1h-1zM27 6h1v1h-1zM30 6h1v1h-1z"/></svg>
-        <span class="brand-ver">v0.8.1</span>
+        <span class="brand-ver">v0.9.0</span>
       </div>
       <div class="brand-tagline">一個留給回憶的房間。</div>
       <div class="pixel-frame">
@@ -1966,7 +2121,7 @@
 
     <div class="sidebar-section-label">
       <span>FOLDERS</span>
-      <button class="ws-remove-btn" id="btnRescanSide" title="重新掃描資料夾">↻</button>
+      <button class="ws-remove-btn" id="btnRescanSide" title="重新掃描資料夾"><span class="icon-slot" data-icon="refresh" data-size="13"></span></button>
     </div>
 
     <nav class="folder-tree" id="folderTree"></nav>
@@ -1975,14 +2130,7 @@
     <div class="workspace-dock">
       <button class="workspace-btn" id="btnOpenWorkspaceModal" title="切換或開啟其他資料夾 / USB 工作區">
         <div class="ws-icon" aria-hidden="true">
-          <svg class="px-icon" width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
-            <rect x="2" y="3" width="5" height="2" fill="currentColor"/>
-            <rect x="1" y="5" width="14" height="8" fill="currentColor" opacity="0.22"/>
-            <rect x="1" y="5" width="14" height="2" fill="currentColor"/>
-            <rect x="1" y="12" width="14" height="1" fill="currentColor"/>
-            <rect x="1" y="5" width="1" height="8" fill="currentColor"/>
-            <rect x="14" y="5" width="1" height="8" fill="currentColor"/>
-          </svg>
+          <span class="icon-slot" data-icon="folder" data-size="16"></span>
         </div>
         <div class="ws-meta">
           <div class="ws-name" id="activeWsName">尚未指定工作區</div>
@@ -1997,21 +2145,11 @@
   <div class="workspace-main">
     <header class="header">
       <button class="icon-btn" id="btnToggleSidebar" title="展開 / 收合左側資料夾欄">
-        <svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-          <rect x="1" y="1" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"/>
-          <rect x="5" y="1" width="2" height="12" fill="currentColor"/>
-        </svg>
+        <span class="icon-slot" data-icon="sidebar" data-size="15"></span>
       </button>
 
       <div class="search-wrap">
-        <svg class="px-icon search-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-          <rect x="3" y="1" width="5" height="2" fill="currentColor"/>
-          <rect x="3" y="8" width="5" height="2" fill="currentColor"/>
-          <rect x="1" y="3" width="2" height="5" fill="currentColor"/>
-          <rect x="8" y="3" width="2" height="5" fill="currentColor"/>
-          <rect x="9" y="9" width="2" height="2" fill="currentColor"/>
-          <rect x="11" y="11" width="2" height="2" fill="currentColor"/>
-        </svg>
+        <span class="icon-slot search-icon" data-icon="search" data-size="14"></span>
         <input type="text" id="searchInput" class="search-input" placeholder="搜尋標題、標籤、備註（按 / 聚焦）">
         <button class="search-clear" id="searchClear" title="清除搜尋">x</button>
       </div>
@@ -2068,19 +2206,10 @@
       <div class="header-actions">
         <div class="segmented" role="group" aria-label="版面切換">
           <button class="seg-btn active" id="btnGrid" title="網格模式" aria-label="網格模式">
-            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
-              <rect x="1" y="1" width="4" height="4" fill="currentColor"/>
-              <rect x="7" y="1" width="4" height="4" fill="currentColor"/>
-              <rect x="1" y="7" width="4" height="4" fill="currentColor"/>
-              <rect x="7" y="7" width="4" height="4" fill="currentColor"/>
-            </svg>
+            <span class="icon-slot" data-icon="grid" data-size="14"></span>
           </button>
           <button class="seg-btn" id="btnList" title="清單模式" aria-label="清單模式">
-            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
-              <rect x="1" y="1" width="2" height="2" fill="currentColor"/><rect x="4" y="1" width="7" height="2" fill="currentColor"/>
-              <rect x="1" y="5" width="2" height="2" fill="currentColor"/><rect x="4" y="5" width="7" height="2" fill="currentColor"/>
-              <rect x="1" y="9" width="2" height="2" fill="currentColor"/><rect x="4" y="9" width="7" height="2" fill="currentColor"/>
-            </svg>
+            <span class="icon-slot" data-icon="list" data-size="14"></span>
           </button>
         </div>
 
@@ -2089,14 +2218,7 @@
         </button>
 
         <button class="icon-btn" id="btnSettings" title="介面與工作區設定">
-          <svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-            <rect x="6" y="1" width="2" height="2" fill="currentColor"/>
-            <rect x="6" y="11" width="2" height="2" fill="currentColor"/>
-            <rect x="1" y="6" width="2" height="2" fill="currentColor"/>
-            <rect x="11" y="6" width="2" height="2" fill="currentColor"/>
-            <rect x="3" y="3" width="8" height="8" fill="currentColor"/>
-            <rect x="5" y="5" width="4" height="4" fill="var(--surface)"/>
-          </svg>
+          <span class="icon-slot" data-icon="settings" data-size="15"></span>
           設定
         </button>
       </div>
@@ -2126,10 +2248,7 @@
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="primary-btn" id="btnNativePick">
-          <svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-            <rect x="1" y="2" width="5" height="2" fill="currentColor"/>
-            <rect x="1" y="4" width="12" height="8" fill="currentColor"/>
-          </svg>
+          <span class="icon-slot" data-icon="folderOpen" data-size="15"></span>
           瀏覽本機 / 外接硬碟資料夾
         </button>
       </div>
@@ -2155,9 +2274,7 @@
         <div class="player-title" id="playerTitle"></div>
         <div style="display:flex;align-items:center;gap:8px;">
           <button type="button" class="fullscreen-btn" id="btnVideoFullscreen" title="全螢幕播放（保留外掛字幕）">
-            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
-              <path fill="currentColor" d="M1 1h4v2H3v2H1V1zm6 0h4v4H9V3H7V1zM1 7h2v2h2v2H1V7zm8 0h2v4H7V9h2V7z"/>
-            </svg>
+            <span class="icon-slot" data-icon="expand" data-size="13"></span>
             全螢幕
           </button>
           <button class="close-btn" id="btnClosePlayerTop" title="關閉 (Esc)">X</button>
@@ -2196,12 +2313,7 @@
         </div>
         <div class="player-actions-col">
           <button class="capture-btn" id="btnCaptureCover">
-            <svg class="px-icon" width="13" height="13" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg">
-              <rect x="4" y="2" width="6" height="2" fill="currentColor"/>
-              <rect x="1" y="4" width="12" height="8" fill="currentColor"/>
-              <rect x="5" y="6" width="4" height="4" fill="var(--surface)"/>
-              <rect x="6" y="7" width="2" height="2" fill="var(--accent)"/>
-            </svg>
+            <span class="icon-slot" data-icon="camera" data-size="14"></span>
             擷取畫面為封面
           </button>
           <button class="primary-btn" id="btnToggleEditor" style="height:34px;padding:0 13px;font-size:12.5px;">編輯影片資訊</button>
@@ -2240,6 +2352,16 @@
 
       <div class="file-info" id="editFileInfo"></div>
 
+      <div class="file-mgmt-box">
+        <div class="file-mgmt-title">檔案管理（安全操作）</div>
+        <div class="file-mgmt-grid">
+          <button type="button" class="mgmt-btn" id="btnVideoReveal" title="在系統檔案總管中顯示此檔案"><span class="icon-slot" data-icon="reveal" data-size="13"></span><span class="mgmt-lbl">在 Finder 顯示</span></button>
+          <button type="button" class="mgmt-btn" id="btnVideoRename" title="修改硬碟上的實際檔名（鎖定副檔名並保留標題與標籤）"><span class="icon-slot" data-icon="pencil" data-size="13"></span><span class="mgmt-lbl">修改實際檔名</span></button>
+          <button type="button" class="mgmt-btn" id="btnVideoReset" title="清除自訂標題、標籤、備註與自訂封面（不動原始檔案）"><span class="icon-slot" data-icon="reset" data-size="13"></span><span class="mgmt-lbl">重置自訂資訊</span></button>
+          <button type="button" class="mgmt-btn danger" id="btnVideoTrash" title="安全移至系統垃圾桶（可還原）"><span class="icon-slot" data-icon="trash" data-size="13"></span><span class="mgmt-lbl">移到垃圾桶</span></button>
+        </div>
+      </div>
+
       <div class="editor-footer">
         <button class="icon-btn" id="btnCancelEdit">取消</button>
         <button class="primary-btn" id="btnSaveEdit">儲存變更</button>
@@ -2257,9 +2379,7 @@
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="brand-ver" id="readerMetaSummary"></span>
           <button type="button" class="fullscreen-btn" id="btnReaderFullscreen" title="全螢幕閱讀 (F)">
-            <svg class="px-icon" width="12" height="12" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg">
-              <path fill="currentColor" d="M1 1h4v2H3v2H1V1zm6 0h4v4H9V3H7V1zM1 7h2v2h2v2H1V7zm8 0h2v4H7V9h2V7z"/>
-            </svg>
+            <span class="icon-slot" data-icon="expand" data-size="13"></span>
             <span id="readerFullscreenLabel">全螢幕</span>
           </button>
           <button class="close-btn" id="btnCloseReader" title="關閉 (Esc)">X</button>
@@ -2346,6 +2466,17 @@
         <textarea id="rEditDesc" placeholder="寫下筆記或回憶..."></textarea>
       </div>
       <div class="file-info" id="rEditFileInfo"></div>
+
+      <div class="file-mgmt-box">
+        <div class="file-mgmt-title">檔案管理（安全操作）</div>
+        <div class="file-mgmt-grid">
+          <button type="button" class="mgmt-btn" id="btnReaderReveal" title="在系統檔案總管中顯示此項目"><span class="icon-slot" data-icon="reveal" data-size="13"></span><span class="mgmt-lbl">在 Finder 顯示</span></button>
+          <button type="button" class="mgmt-btn" id="btnReaderRename" title="修改硬碟上的實際名稱（保留標題與標籤）"><span class="icon-slot" data-icon="pencil" data-size="13"></span><span class="mgmt-lbl">修改實際檔名</span></button>
+          <button type="button" class="mgmt-btn" id="btnReaderReset" title="清除自訂標題、標籤、備註與自訂封面（不動原始檔案）"><span class="icon-slot" data-icon="reset" data-size="13"></span><span class="mgmt-lbl">重置自訂資訊</span></button>
+          <button type="button" class="mgmt-btn danger" id="btnReaderTrash" title="安全移至系統垃圾桶（可還原）"><span class="icon-slot" data-icon="trash" data-size="13"></span><span class="mgmt-lbl">移到垃圾桶</span></button>
+        </div>
+      </div>
+
       <div class="editor-footer">
         <button class="icon-btn" id="btnCancelReaderEdit">取消</button>
         <button class="primary-btn" id="btnSaveReaderEdit">儲存變更</button>
@@ -2408,17 +2539,6 @@
 
         <div class="setting-block">
           <div class="setting-label-row">
-            <span class="setting-title">影片滑鼠懸停預覽</span>
-          </div>
-          <select id="previewModeSelect" class="pill-select" title="滑鼠懸停預覽模式" style="width:100%;">
-            <option value="highlights">4×5 秒精華預覽</option>
-            <option value="continuous">從頭連續預覽</option>
-            <option value="off">關閉懸停預覽</option>
-          </select>
-        </div>
-
-        <div class="setting-block">
-          <div class="setting-label-row">
             <span class="setting-title">閱讀器預設翻頁方向</span>
           </div>
           <div class="preset-row" id="readerDirPrefPresets">
@@ -2454,12 +2574,40 @@
 
         <div class="setting-block">
           <div class="setting-label-row">
-            <span class="setting-title">卡片資訊密度</span>
+            <span class="setting-title">卡片間距（格與格之間的距離）</span>
+            <span class="setting-value" id="cardGapLabel">16 px</span>
           </div>
-          <div class="preset-row" id="densityPresets">
-            <button type="button" class="preset-btn" data-density="compact">精簡（封面＋單行標題）</button>
-            <button type="button" class="preset-btn" data-density="normal">標準（標題＋日期＋標籤）</button>
-            <button type="button" class="preset-btn" data-density="comfortable">寬鬆（較大間距＋多行備註）</button>
+          <input type="range" id="cardGapRange" class="pixel-range" min="0" max="36" step="2" value="16">
+          <div class="preset-row" id="cardGapPresets">
+            <button type="button" class="preset-btn" data-gap="0">無間距 (0px)</button>
+            <button type="button" class="preset-btn" data-gap="8">緊密 (8px)</button>
+            <button type="button" class="preset-btn" data-gap="16">標準 (16px)</button>
+            <button type="button" class="preset-btn" data-gap="24">寬鬆 (24px)</button>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <span class="setting-title">卡片顯示資訊（點擊自由開關）</span>
+          </div>
+          <div class="preset-row" id="cardFieldsPresets">
+            <button type="button" class="preset-btn" data-field="title">標題／檔名</button>
+            <button type="button" class="preset-btn" data-field="date">日期</button>
+            <button type="button" class="preset-btn" data-field="res">解析度</button>
+            <button type="button" class="preset-btn" data-field="size">檔案大小</button>
+            <button type="button" class="preset-btn" data-field="format">格式（JPG／MP4）</button>
+            <button type="button" class="preset-btn" data-field="tags">標籤</button>
+            <button type="button" class="preset-btn" data-field="desc">備註</button>
+          </div>
+        </div>
+
+        <div class="setting-block">
+          <div class="setting-label-row">
+            <span class="setting-title">卡片單行文字太長時</span>
+          </div>
+          <div class="preset-row" id="textFitPresets">
+            <button type="button" class="preset-btn" data-textfit="ellipsis">超出裁切（單行省略 …）</button>
+            <button type="button" class="preset-btn" data-textfit="shrink">隨卡片寬度自動縮小</button>
           </div>
         </div>
 
@@ -2512,6 +2660,29 @@
   </div>
 </div>
 
+<!-- Safe File Action Modal (Rename / Reset / Trash) -->
+<div class="modal-backdrop" id="fileActionModal" aria-hidden="true">
+  <div class="action-modal" role="dialog" aria-modal="true">
+    <div class="action-modal-head">
+      <span class="action-modal-title" id="fileActionTitle">檔案操作</span>
+      <button type="button" class="close-btn" id="btnCloseFileAction" title="取消 (Esc)">X</button>
+    </div>
+    <div class="action-modal-body">
+      <div class="action-modal-msg" id="fileActionMsg"></div>
+      <div class="action-modal-target" id="fileActionTarget" style="display:none;"></div>
+      <div class="rename-input-row" id="fileRenameRow" style="display:none;">
+        <input type="text" id="fileRenameInput" autocomplete="off" spellcheck="false" placeholder="輸入新的名稱...">
+        <span class="ext-lock-badge" id="fileRenameExt" title="副檔名已鎖定，避免檔案損毀"></span>
+      </div>
+      <div class="action-modal-hint" id="fileActionHint" style="display:none;"></div>
+    </div>
+    <div class="action-modal-foot">
+      <button type="button" class="icon-btn" id="btnCancelFileAction">取消</button>
+      <button type="button" class="primary-btn" id="btnConfirmFileAction">確認</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -2527,17 +2698,56 @@
   }
   mountHorizons();
 
-  // Handcrafted Pixel Art SVG Icons
-  const PX = {
-    sun: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="5" y="5" width="4" height="4" fill="currentColor"/><rect x="6" y="1" width="2" height="2" fill="currentColor"/><rect x="6" y="11" width="2" height="2" fill="currentColor"/><rect x="1" y="6" width="2" height="2" fill="currentColor"/><rect x="11" y="6" width="2" height="2" fill="currentColor"/><rect x="2" y="2" width="2" height="2" fill="currentColor"/><rect x="10" y="2" width="2" height="2" fill="currentColor"/><rect x="2" y="10" width="2" height="2" fill="currentColor"/><rect x="10" y="10" width="2" height="2" fill="currentColor"/></svg>`,
-    moon: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="5" y="2" width="4" height="2" fill="currentColor"/><rect x="3" y="4" width="3" height="6" fill="currentColor"/><rect x="5" y="10" width="5" height="2" fill="currentColor"/><rect x="9" y="8" width="2" height="2" fill="currentColor"/></svg>`,
-    folder: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="2" width="5" height="2" fill="currentColor"/><rect x="1" y="4" width="12" height="8" fill="currentColor" opacity="0.22"/><rect x="1" y="4" width="12" height="2" fill="currentColor"/><rect x="1" y="11" width="12" height="1" fill="currentColor"/><rect x="1" y="4" width="1" height="8" fill="currentColor"/><rect x="12" y="4" width="1" height="8" fill="currentColor"/></svg>`,
-    all: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="2" width="12" height="10" fill="none" stroke="currentColor" stroke-width="2"/><rect x="5" y="5" width="2" height="4" fill="currentColor"/><rect x="7" y="6" width="2" height="2" fill="currentColor"/></svg>`,
-    file: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="1" width="7" height="2" fill="currentColor"/><rect x="2" y="11" width="10" height="2" fill="currentColor"/><rect x="2" y="1" width="2" height="12" fill="currentColor"/><rect x="10" y="4" width="2" height="9" fill="currentColor"/><rect x="8" y="3" width="2" height="2" fill="currentColor"/></svg>`,
-    pencil: `<svg class="px-icon" width="14" height="14" viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg"><rect x="9" y="2" width="3" height="3" fill="currentColor"/><rect x="7" y="4" width="3" height="3" fill="currentColor"/><rect x="5" y="6" width="3" height="3" fill="currentColor"/><rect x="3" y="8" width="3" height="3" fill="currentColor"/><rect x="2" y="10" width="2" height="2" fill="currentColor"/></svg>`,
+  // Handcrafted Pixel Art SVG Icons (100% Offline)
+  const PIXEL_ICONS = {
+    sun: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="5" y="5" width="4" height="4" fill="currentColor"/><rect x="6" y="1" width="2" height="2" fill="currentColor"/><rect x="6" y="11" width="2" height="2" fill="currentColor"/><rect x="1" y="6" width="2" height="2" fill="currentColor"/><rect x="11" y="6" width="2" height="2" fill="currentColor"/><rect x="2" y="2" width="2" height="2" fill="currentColor"/><rect x="10" y="2" width="2" height="2" fill="currentColor"/><rect x="2" y="10" width="2" height="2" fill="currentColor"/><rect x="10" y="10" width="2" height="2" fill="currentColor"/></svg>`,
+    moon: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="5" y="2" width="4" height="2" fill="currentColor"/><rect x="3" y="4" width="3" height="6" fill="currentColor"/><rect x="5" y="10" width="5" height="2" fill="currentColor"/><rect x="9" y="8" width="2" height="2" fill="currentColor"/></svg>`,
+    folder: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="1" y="2" width="5" height="2" fill="currentColor"/><rect x="1" y="4" width="12" height="8" fill="currentColor" opacity="0.22"/><rect x="1" y="4" width="12" height="2" fill="currentColor"/><rect x="1" y="11" width="12" height="1" fill="currentColor"/><rect x="1" y="4" width="1" height="8" fill="currentColor"/><rect x="12" y="4" width="1" height="8" fill="currentColor"/></svg>`,
+    folderOpen: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="1" y="2" width="5" height="2" fill="currentColor"/><rect x="1" y="4" width="12" height="8" fill="currentColor"/></svg>`,
+    all: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="1" y="2" width="12" height="10" fill="none" stroke="currentColor" stroke-width="2"/><rect x="5" y="5" width="2" height="4" fill="currentColor"/><rect x="7" y="6" width="2" height="2" fill="currentColor"/></svg>`,
+    file: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="2" y="1" width="7" height="2" fill="currentColor"/><rect x="2" y="11" width="10" height="2" fill="currentColor"/><rect x="2" y="1" width="2" height="12" fill="currentColor"/><rect x="10" y="4" width="2" height="9" fill="currentColor"/><rect x="8" y="3" width="2" height="2" fill="currentColor"/></svg>`,
+    pencil: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="9" y="2" width="3" height="3" fill="currentColor"/><rect x="7" y="4" width="3" height="3" fill="currentColor"/><rect x="5" y="6" width="3" height="3" fill="currentColor"/><rect x="3" y="8" width="3" height="3" fill="currentColor"/><rect x="2" y="10" width="2" height="2" fill="currentColor"/></svg>`,
+    sidebar: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"/><rect x="5" y="1" width="2" height="12" fill="currentColor"/></svg>`,
+    search: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="3" y="1" width="5" height="2" fill="currentColor"/><rect x="3" y="8" width="5" height="2" fill="currentColor"/><rect x="1" y="3" width="2" height="5" fill="currentColor"/><rect x="8" y="3" width="2" height="5" fill="currentColor"/><rect x="9" y="9" width="2" height="2" fill="currentColor"/><rect x="11" y="11" width="2" height="2" fill="currentColor"/></svg>`,
+    grid: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><rect x="1" y="1" width="4" height="4" fill="currentColor"/><rect x="7" y="1" width="4" height="4" fill="currentColor"/><rect x="1" y="7" width="4" height="4" fill="currentColor"/><rect x="7" y="7" width="4" height="4" fill="currentColor"/></svg>`,
+    gridNatural: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><rect x="1" y="1" width="4" height="6" fill="currentColor"/><rect x="7" y="1" width="4" height="3" fill="currentColor"/><rect x="1" y="8" width="4" height="3" fill="currentColor"/><rect x="7" y="5" width="4" height="6" fill="currentColor"/></svg>`,
+    list: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><rect x="1" y="1" width="2" height="2" fill="currentColor"/><rect x="4" y="1" width="7" height="2" fill="currentColor"/><rect x="1" y="5" width="2" height="2" fill="currentColor"/><rect x="4" y="5" width="7" height="2" fill="currentColor"/><rect x="1" y="9" width="2" height="2" fill="currentColor"/><rect x="4" y="9" width="7" height="2" fill="currentColor"/></svg>`,
+    settings: (s = 14) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="6" y="1" width="2" height="2" fill="currentColor"/><rect x="6" y="11" width="2" height="2" fill="currentColor"/><rect x="1" y="6" width="2" height="2" fill="currentColor"/><rect x="11" y="6" width="2" height="2" fill="currentColor"/><rect x="3" y="3" width="8" height="8" fill="currentColor"/><rect x="5" y="5" width="4" height="4" fill="var(--surface)"/></svg>`,
+    refresh: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><path fill="currentColor" d="M3 2h6v2H4v2H2V3h1V2zm7 2h-2V2h2v2zm0 2v3H9v1H3V8h5V6h2zM2 8h2v2H2V8z"/></svg>`,
+    camera: (s = 13) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 14 14"><rect x="4" y="2" width="6" height="2" fill="currentColor"/><rect x="1" y="4" width="12" height="8" fill="currentColor"/><rect x="5" y="6" width="4" height="4" fill="var(--surface)"/><rect x="6" y="7" width="2" height="2" fill="var(--accent)"/></svg>`,
+    expand: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><path fill="currentColor" d="M1 1h4v2H3v2H1V1zm6 0h4v4H9V3H7V1zM1 7h2v2h2v2H1V7zm8 0h2v4H7V9h2V7z"/></svg>`,
+    reveal: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><path fill="currentColor" d="M6 1h5v5H9V4H7v2H5V4h2V3H6V1zM1 3h3v2H3v4h4V8h2v3H1V3z"/></svg>`,
+    reset: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><path fill="currentColor" d="M3 2h6v2H4v2H2V3h1V2zm7 2v5H9v1H3V8h5V4h2z"/></svg>`,
+    trash: (s = 12) => `<svg class="px-icon" width="${s}" height="${s}" viewBox="0 0 12 12"><rect x="4" y="1" width="4" height="1" fill="currentColor"/><rect x="2" y="2" width="8" height="2" fill="currentColor"/><rect x="3" y="4" width="6" height="7" fill="currentColor"/><rect x="4" y="5" width="1" height="4" fill="var(--bg)"/><rect x="7" y="5" width="1" height="4" fill="var(--bg)"/></svg>`,
   };
 
+  function getIcon(name, size) {
+    const fn = PIXEL_ICONS[name];
+    return fn ? fn(size) : '';
+  }
+
+  function applyIconPack() {
+    document.querySelectorAll('.icon-slot[data-icon]').forEach(slot => {
+      const name = slot.dataset.icon;
+      const sz = parseInt(slot.dataset.size || '14', 10) || 14;
+      slot.innerHTML = getIcon(name, sz);
+    });
+    if (el.themeIcon) {
+      el.themeIcon.innerHTML = state.theme === 'dark' ? getIcon('sun', 14) : getIcon('moon', 14);
+    }
+  }
+
+  const DEFAULT_CARD_FIELDS = { title: true, date: true, res: true, size: true, format: true, tags: true, desc: true };
+  function loadCardFields() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('shrink_card_fields') || 'null');
+      if (raw && typeof raw === 'object') return { ...DEFAULT_CARD_FIELDS, ...raw };
+    } catch {}
+    return { ...DEFAULT_CARD_FIELDS };
+  }
+
   const state = {
+    platform: 'darwin',
     videos: [],
     tagGroups: {},
     workspaces: [],
@@ -2550,13 +2760,15 @@
     selectedYear: 'all',
     searchQuery: '',
     viewMode: localStorage.getItem('shrink_view') || 'grid',
+    gridRatio: localStorage.getItem('shrink_grid_ratio') || 'fixed',
     groupBy: localStorage.getItem('shrink_group') || 'none',
     sortBy: localStorage.getItem('shrink_sort') || 'recorded_desc',
-    previewMode: localStorage.getItem('shrink_preview') || 'highlights',
     theme: localStorage.getItem('shrink_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
     sidebarCollapsed: localStorage.getItem('shrink_sidebar') === '1',
     gridWidth: parseInt(localStorage.getItem('shrink_grid_width') || '280', 10) || 280,
-    density: localStorage.getItem('shrink_density') || 'normal',
+    cardGap: (() => { const v = parseInt(localStorage.getItem('shrink_card_gap') ?? '16', 10); return Number.isFinite(v) ? v : 16; })(),
+    cardFields: loadCardFields(),
+    textFit: localStorage.getItem('shrink_text_fit') || 'ellipsis',
     fontFamily: localStorage.getItem('shrink_font') || 'sans',
     fontScale: parseFloat(localStorage.getItem('shrink_font_scale') || '1') || 1,
     cardStyle: localStorage.getItem('shrink_card_style') || 'pixel',
@@ -2593,7 +2805,6 @@
     searchClear: document.getElementById('searchClear'),
     btnGrid: document.getElementById('btnGrid'),
     btnList: document.getElementById('btnList'),
-    previewModeSelect: document.getElementById('previewModeSelect'),
     btnTheme: document.getElementById('btnTheme'),
     themeIcon: document.getElementById('themeIcon'),
     btnSettings: document.getElementById('btnSettings'),
@@ -2623,7 +2834,11 @@
     gridWidthRange: document.getElementById('gridWidthRange'),
     gridWidthLabel: document.getElementById('gridWidthLabel'),
     gridWidthPresets: document.getElementById('gridWidthPresets'),
-    densityPresets: document.getElementById('densityPresets'),
+    cardGapRange: document.getElementById('cardGapRange'),
+    cardGapLabel: document.getElementById('cardGapLabel'),
+    cardGapPresets: document.getElementById('cardGapPresets'),
+    cardFieldsPresets: document.getElementById('cardFieldsPresets'),
+    textFitPresets: document.getElementById('textFitPresets'),
     fontFamilyPresets: document.getElementById('fontFamilyPresets'),
     fontScalePresets: document.getElementById('fontScalePresets'),
     btnResetDisplay: document.getElementById('btnResetDisplay'),
@@ -2667,6 +2882,10 @@
     editTagSuggestions: document.getElementById('editTagSuggestions'),
     editDesc: document.getElementById('editDesc'),
     editFileInfo: document.getElementById('editFileInfo'),
+    btnVideoReveal: document.getElementById('btnVideoReveal'),
+    btnVideoRename: document.getElementById('btnVideoRename'),
+    btnVideoReset: document.getElementById('btnVideoReset'),
+    btnVideoTrash: document.getElementById('btnVideoTrash'),
     readerModal: document.getElementById('readerModal'),
     readerModalBox: document.getElementById('readerModalBox'),
     readerTitle: document.getElementById('readerTitle'),
@@ -2702,8 +2921,23 @@
     rEditTagSuggestions: document.getElementById('rEditTagSuggestions'),
     rEditDesc: document.getElementById('rEditDesc'),
     rEditFileInfo: document.getElementById('rEditFileInfo'),
+    btnReaderReveal: document.getElementById('btnReaderReveal'),
+    btnReaderRename: document.getElementById('btnReaderRename'),
+    btnReaderReset: document.getElementById('btnReaderReset'),
+    btnReaderTrash: document.getElementById('btnReaderTrash'),
     btnCancelReaderEdit: document.getElementById('btnCancelReaderEdit'),
     btnSaveReaderEdit: document.getElementById('btnSaveReaderEdit'),
+    fileActionModal: document.getElementById('fileActionModal'),
+    fileActionTitle: document.getElementById('fileActionTitle'),
+    fileActionMsg: document.getElementById('fileActionMsg'),
+    fileActionTarget: document.getElementById('fileActionTarget'),
+    fileRenameRow: document.getElementById('fileRenameRow'),
+    fileRenameInput: document.getElementById('fileRenameInput'),
+    fileRenameExt: document.getElementById('fileRenameExt'),
+    fileActionHint: document.getElementById('fileActionHint'),
+    btnCloseFileAction: document.getElementById('btnCloseFileAction'),
+    btnCancelFileAction: document.getElementById('btnCancelFileAction'),
+    btnConfirmFileAction: document.getElementById('btnConfirmFileAction'),
     toast: document.getElementById('toast'),
   };
 
@@ -2746,8 +2980,26 @@
   function applyTheme(theme) {
     state.theme = theme;
     document.documentElement.setAttribute('data-theme', theme);
-    el.themeIcon.innerHTML = theme === 'dark' ? PX.sun : PX.moon;
+    el.themeIcon.innerHTML = theme === 'dark' ? getIcon('sun', 15) : getIcon('moon', 15);
     localStorage.setItem('shrink_theme', theme);
+  }
+
+  function updateGridButtonVisual() {
+    const slot = el.btnGrid && el.btnGrid.querySelector('.icon-slot');
+    const iconName = state.gridRatio === 'natural' ? 'gridNatural' : 'grid';
+    if (slot) {
+      slot.dataset.icon = iconName;
+      slot.innerHTML = getIcon(iconName, parseInt(slot.dataset.size || '14', 10) || 14);
+    }
+    if (el.btnGrid) {
+      if (state.viewMode === 'grid') {
+        el.btnGrid.title = state.gridRatio === 'natural'
+          ? '網格模式：動態比例（再點一下切換為固定比例）'
+          : '網格模式：固定比例（再點一下切換為動態比例）';
+      } else {
+        el.btnGrid.title = '切換為網格模式';
+      }
+    }
   }
 
   function applyViewMode(mode) {
@@ -2755,6 +3007,7 @@
     el.btnGrid.classList.toggle('active', mode === 'grid');
     el.btnList.classList.toggle('active', mode === 'list');
     localStorage.setItem('shrink_view', mode);
+    updateGridButtonVisual();
     document.querySelectorAll('.video-container').forEach(c => {
       c.classList.toggle('view-grid', mode === 'grid');
       c.classList.toggle('view-list', mode === 'list');
@@ -2770,19 +3023,23 @@
   function applyDisplayPrefs() {
     const w = Math.max(160, Math.min(380, state.gridWidth));
     state.gridWidth = w;
-    const gap = w <= 190 ? 12 : w <= 230 ? 14 : 18;
+    const gap = Math.max(0, Math.min(36, state.cardGap));
+    state.cardGap = gap;
     document.documentElement.style.setProperty('--card-min-w', `${w}px`);
     document.documentElement.style.setProperty('--card-gap', `${gap}px`);
     document.documentElement.style.setProperty('--font-scale', String(state.fontScale));
-    document.body.dataset.density = state.density;
     document.body.dataset.font = state.fontFamily;
     document.body.dataset.cardStyle = state.cardStyle;
+    document.body.dataset.textFit = state.textFit;
 
     localStorage.setItem('shrink_grid_width', String(w));
-    localStorage.setItem('shrink_density', state.density);
+    localStorage.setItem('shrink_card_gap', String(gap));
+    localStorage.setItem('shrink_card_fields', JSON.stringify(state.cardFields));
+    localStorage.setItem('shrink_text_fit', state.textFit);
     localStorage.setItem('shrink_font', state.fontFamily);
     localStorage.setItem('shrink_font_scale', String(state.fontScale));
     localStorage.setItem('shrink_card_style', state.cardStyle);
+    applyIconPack();
 
     if (el.readerDirPrefPresets) {
       el.readerDirPrefPresets.querySelectorAll('.preset-btn').forEach(b => {
@@ -2802,9 +3059,21 @@
         b.classList.toggle('active', parseInt(b.dataset.width, 10) === w);
       });
     }
-    if (el.densityPresets) {
-      el.densityPresets.querySelectorAll('.preset-btn').forEach(b => {
-        b.classList.toggle('active', b.dataset.density === state.density);
+    if (el.cardGapRange) el.cardGapRange.value = String(gap);
+    if (el.cardGapLabel) el.cardGapLabel.textContent = `${gap} px`;
+    if (el.cardGapPresets) {
+      el.cardGapPresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', parseInt(b.dataset.gap, 10) === gap);
+      });
+    }
+    if (el.cardFieldsPresets) {
+      el.cardFieldsPresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', Boolean(state.cardFields[b.dataset.field]));
+      });
+    }
+    if (el.textFitPresets) {
+      el.textFitPresets.querySelectorAll('.preset-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.textfit === state.textFit);
       });
     }
     if (el.fontFamilyPresets) {
@@ -2840,7 +3109,6 @@
     },
 
     scheduleStart(thumbEl, videoObj) {
-      if (state.previewMode === 'off') return;
       this.stop();
       this.debounceTimer = setTimeout(() => this.start(thumbEl, videoObj), 110);
     },
@@ -2871,7 +3139,7 @@
           updateCardProbedInfo(videoObj);
           cacheDurationToServer(videoObj.id, videoObj.duration || 0, videoObj.width, videoObj.height);
         }
-        if (state.previewMode === 'highlights' && dur > 22) {
+        if (dur > 22) {
           this.segments = [dur * 0.12, dur * 0.37, dur * 0.62, dur * 0.84];
           this.segDuration = 5;
           if (badge) badge.textContent = '4x5s PREVIEW';
@@ -2998,25 +3266,74 @@
     }
   }
 
-  function formatCardMeta(v) {
+  function formatCardMeta(v, full = false) {
+    const f = full ? DEFAULT_CARD_FIELDS : state.cardFields;
     const useRecorded = state.sortBy.startsWith('recorded_') || state.groupBy === 'recorded_month';
     const dateLabel = (useRecorded && v.recorded_date) ? v.recorded_date : v.date;
-    const parts = [dateLabel];
-    if (v.width && v.height) parts.push(`${v.width}×${v.height}`);
-    const sz = formatSize(v.size_bytes);
-    if (sz) parts.push(sz);
+    const parts = [];
+    if (f.date && dateLabel) parts.push(dateLabel);
+    if (f.res && v.width && v.height) parts.push(`${v.width}×${v.height}`);
+    if (f.size) {
+      const sz = formatSize(v.size_bytes);
+      if (sz) parts.push(sz);
+    }
     return parts.join(' · ');
+  }
+
+  function getMediaFormatLabel(v) {
+    const fn = v.filename || '';
+    const dot = fn.lastIndexOf('.');
+    if (dot > 0 && dot < fn.length - 1) {
+      let ext = fn.slice(dot + 1).toUpperCase();
+      if (ext === 'JPEG') ext = 'JPG';
+      return ext;
+    }
+    return '';
+  }
+
+  function formatThumbBadgeText(v) {
+    const mt = v.media_type || 'video';
+    const showFmt = Boolean(state.cardFields && state.cardFields.format);
+    const fmt = showFmt ? getMediaFormatLabel(v) : '';
+
+    if (mt === 'video') {
+      const durStr = v.duration ? formatDuration(v.duration) : '';
+      if (fmt && durStr) return `${fmt} · ${durStr}`;
+      if (durStr) return durStr;
+      if (fmt) return fmt;
+      return '';
+    }
+    if (mt === 'comic') {
+      const pagesStr = `${v.page_count || 0} 頁`;
+      if (v.is_cbz) return `CBZ · ${pagesStr}`;
+      return showFmt ? `圖集 · ${pagesStr}` : pagesStr;
+    }
+    // photo
+    return fmt || '照片';
   }
 
   function updateCardProbedInfo(v) {
     const card = document.querySelector(`.card[data-id="${CSS.escape(v.id)}"]`);
     if (!card) return;
-    if (v.duration) {
-      const badge = card.querySelector('.duration-badge');
-      if (badge) { badge.textContent = formatDuration(v.duration); badge.style.display = 'block'; }
+    const badge = card.querySelector('.duration-badge');
+    if (badge) {
+      const badgeText = formatThumbBadgeText(v);
+      if (badgeText) { badge.textContent = badgeText; badge.style.display = 'block'; }
+      else badge.style.display = 'none';
     }
     const meta = card.querySelector('.card-meta');
-    if (meta) meta.textContent = formatCardMeta(v);
+    if (meta) {
+      const mt = formatCardMeta(v);
+      meta.textContent = mt;
+      meta.title = mt;
+    }
+    if (state.gridRatio === 'natural' && v.width && v.height) {
+      const thumb = card.querySelector('.thumb-wrap');
+      if (thumb) {
+        const clamped = Math.max(0.5, Math.min(2.4, v.width / v.height));
+        thumb.style.aspectRatio = String(clamped);
+      }
+    }
   }
 
   function cacheDurationToServer(videoId, dur, width, height) {
@@ -3059,14 +3376,14 @@
 
     const allBtn = document.createElement('button');
     allBtn.className = `tree-item ${state.selectedFolder === null ? 'active' : ''}`;
-    allBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.all}<span class="tree-label">${allLabel}</span><span class="tree-count">${state.videos.length}</span>`;
+    allBtn.innerHTML = `${getIcon('all', 14)}<span class="tree-label">${allLabel}</span><span class="tree-count">${state.videos.length}</span>`;
     allBtn.onclick = () => { state.selectedFolder = null; renderFolderTree(); renderLibrary(); };
     el.folderTree.appendChild(allBtn);
 
     if (tree.directCount > 0) {
       const rootBtn = document.createElement('button');
       rootBtn.className = `tree-item ${state.selectedFolder === '' ? 'active' : ''}`;
-      rootBtn.innerHTML = `<span class="tree-caret leaf">&gt;</span>${PX.file}<span class="tree-label">${rootLabel}</span><span class="tree-count">${tree.directCount}</span>`;
+      rootBtn.innerHTML = `${getIcon('file', 14)}<span class="tree-label">${rootLabel}</span><span class="tree-count">${tree.directCount}</span>`;
       rootBtn.onclick = () => { state.selectedFolder = ''; renderFolderTree(); renderLibrary(); };
       el.folderTree.appendChild(rootBtn);
     }
@@ -3080,7 +3397,7 @@
         row.className = `tree-item ${state.selectedFolder === child.path ? 'active' : ''}`;
         row.innerHTML = `
           <span class="tree-caret ${hasKids ? (isCollapsed ? '' : 'open') : 'leaf'}">&gt;</span>
-          ${PX.folder}
+          ${getIcon('folder', 14)}
           <span class="tree-label" title="${escapeHtml(child.path)}">${escapeHtml(child.name)}</span>
           <span class="tree-count">${child.totalCount}</span>`;
 
@@ -3260,7 +3577,20 @@
       }
     };
 
-    if (mt === 'photo') {
+    const applyNaturalRatio = (w, h) => {
+      if (w > 0 && h > 0) {
+        const clamped = Math.max(0.5, Math.min(2.4, w / h));
+        thumb.style.aspectRatio = String(clamped);
+      }
+    };
+
+    if (state.gridRatio === 'natural') {
+      if (v.width && v.height) {
+        applyNaturalRatio(v.width, v.height);
+      } else if (mt === 'photo') {
+        thumb.style.aspectRatio = '4 / 3';
+      }
+    } else if (mt === 'photo') {
       thumb.style.aspectRatio = '4 / 3';
     } else if (mt === 'comic' && v.width && v.height) {
       applyAdaptiveRatio(v.width, v.height);
@@ -3277,11 +3607,16 @@
       if (!isVideo && (!v.width || !v.height)) {
         img.onload = () => {
           if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-            if (mt === 'comic') applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
+            if (state.gridRatio === 'natural') applyNaturalRatio(img.naturalWidth, img.naturalHeight);
+            else if (mt === 'comic') applyAdaptiveRatio(img.naturalWidth, img.naturalHeight);
             v.width = img.naturalWidth;
             v.height = img.naturalHeight;
             const m = card.querySelector('.card-meta');
-            if (m) m.textContent = formatCardMeta(v);
+            if (m) {
+              const txt = formatCardMeta(v);
+              m.textContent = txt;
+              m.title = txt;
+            }
           }
         };
       }
@@ -3304,15 +3639,12 @@
 
     const durBadge = document.createElement('span');
     durBadge.className = 'duration-badge';
-    if (isVideo) {
-      if (v.duration) durBadge.textContent = formatDuration(v.duration);
-      else durBadge.style.display = 'none';
-      if (!v.duration || !v.width || !v.height) enqueueDurationProbe(v);
-    } else if (mt === 'comic') {
-      durBadge.textContent = v.is_cbz ? `CBZ · ${v.page_count || 0} 頁` : `${v.page_count || 0} 頁`;
-    } else {
-      durBadge.textContent = '照片';
+    if (isVideo && (!v.duration || !v.width || !v.height)) {
+      enqueueDurationProbe(v);
     }
+    const badgeText = formatThumbBadgeText(v);
+    if (badgeText) durBadge.textContent = badgeText;
+    else durBadge.style.display = 'none';
     thumb.appendChild(durBadge);
 
     const editBtn = document.createElement('button');
@@ -3337,25 +3669,37 @@
 
     const body = document.createElement('div');
     body.className = 'card-body';
+    const cf = state.cardFields;
+    let hasBodyContent = false;
 
-    const titleEl = document.createElement('h3');
-    titleEl.className = 'card-title';
-    titleEl.textContent = v.title;
-    body.appendChild(titleEl);
+    if (cf.title) {
+      const titleEl = document.createElement('h3');
+      titleEl.className = 'card-title';
+      titleEl.textContent = v.title;
+      titleEl.title = v.title;
+      body.appendChild(titleEl);
+      hasBodyContent = true;
+    }
 
-    const metaRow = document.createElement('div');
-    metaRow.className = 'card-meta';
-    metaRow.textContent = formatCardMeta(v);
-    body.appendChild(metaRow);
+    const metaText = formatCardMeta(v, false);
+    if (cf.date || cf.res || cf.size) {
+      const metaRow = document.createElement('div');
+      metaRow.className = 'card-meta';
+      metaRow.textContent = metaText;
+      metaRow.title = metaText;
+      body.appendChild(metaRow);
+      if (metaText) hasBodyContent = true;
+    }
 
-    if (v.description) {
+    if (cf.desc && v.description) {
       const descEl = document.createElement('p');
       descEl.className = 'card-desc';
       descEl.textContent = v.description;
       body.appendChild(descEl);
+      hasBodyContent = true;
     }
 
-    if (v.tags.length > 0) {
+    if (cf.tags && v.tags.length > 0) {
       const tagsEl = document.createElement('div');
       tagsEl.className = 'card-tags';
       for (const t of v.tags) {
@@ -3365,7 +3709,10 @@
         tagsEl.appendChild(span);
       }
       body.appendChild(tagsEl);
+      hasBodyContent = true;
     }
+
+    if (!hasBodyContent) body.classList.add('is-empty');
 
     card.appendChild(thumb);
     card.appendChild(body);
@@ -3500,7 +3847,7 @@
       const card = document.createElement('div');
       card.className = `ws-card ${isCurrent ? 'current' : ''}`;
       card.innerHTML = `
-        <div class="ws-icon">${PX.folder}</div>
+        <div class="ws-icon">${getIcon('folder', 15)}</div>
         <div class="ws-card-info">
           <div class="ws-card-name">${escapeHtml(ws.name)}${isCurrent ? '（目前）' : ''}</div>
           <div class="ws-card-path" title="${escapeHtml(ws.path)}">${escapeHtml(ws.path)}</div>
@@ -4172,7 +4519,7 @@
 
   function syncReaderItemMeta(item) {
     el.readerTitle.textContent = item.title;
-    el.readerMetaSummary.textContent = formatCardMeta(item);
+    el.readerMetaSummary.textContent = formatCardMeta(item, true);
     el.rEditTitle.value = item.title;
     el.rEditDate.value = item.date;
     el.rEditDesc.value = item.description || '';
@@ -4327,7 +4674,7 @@
         item.tags = [...payload.tags];
         item.description = payload.description;
         el.readerTitle.textContent = item.title;
-        el.readerMetaSummary.textContent = formatCardMeta(item);
+        el.readerMetaSummary.textContent = formatCardMeta(item, true);
       }
       renderTagBar();
       renderLibrary();
@@ -4489,21 +4836,337 @@
     renderLibrary();
   }
 
+  // ── Safe File Management (Reveal / Rename / Reset / Trash) ──
+  let activeFileActionHandler = null;
+
+  function getFileManagerLabel() {
+    if (state.platform === 'darwin') return '在 Finder 顯示';
+    if (state.platform === 'win32') return '在檔案總管顯示';
+    return '開啟檔案位置';
+  }
+
+  function getTrashLabel() {
+    if (state.platform === 'darwin') return '垃圾桶';
+    if (state.platform === 'win32') return '資源回收筒';
+    return '系統垃圾桶';
+  }
+
+  function applyPlatformLabels() {
+    const revealLbl = getFileManagerLabel();
+    const trashLbl = `移到${getTrashLabel()}`;
+    const setLbl = (btn, text) => {
+      const span = btn && btn.querySelector('.mgmt-lbl');
+      if (span) span.textContent = text;
+    };
+    setLbl(el.btnVideoReveal, revealLbl);
+    setLbl(el.btnReaderReveal, revealLbl);
+    setLbl(el.btnVideoTrash, trashLbl);
+    setLbl(el.btnReaderTrash, trashLbl);
+  }
+
+  function syncLibraryData(data) {
+    if (!data) return;
+    if (data.platform) {
+      state.platform = data.platform;
+      applyPlatformLabels();
+    }
+    if (Array.isArray(data.workspaces)) state.workspaces = data.workspaces;
+    if (data.workspace !== undefined) state.activeWorkspace = data.workspace;
+    if (data.settings) state.wsSettings = data.settings;
+    if (Array.isArray(data.videos)) state.videos = data.videos;
+    if (data.tag_groups) state.tagGroups = data.tag_groups;
+    renderWorkspaceDock();
+    renderFolderTree();
+    renderMediaTypeBar();
+    renderYearFilter();
+    renderTagBar();
+    renderLibrary();
+  }
+
+  function splitFilenameParts(item) {
+    const fname = item.filename || '';
+    if (item.media_type === 'comic' && !item.is_cbz) {
+      return { stem: fname, ext: '' };
+    }
+    const dot = fname.lastIndexOf('.');
+    if (dot <= 0) return { stem: fname, ext: '' };
+    return { stem: fname.slice(0, dot), ext: fname.slice(dot) };
+  }
+
+  function closeFileActionModal() {
+    el.fileActionModal.classList.remove('open');
+    el.fileActionModal.setAttribute('aria-hidden', 'true');
+    el.btnConfirmFileAction.disabled = false;
+    activeFileActionHandler = null;
+  }
+
+  function openFileActionModal(opts) {
+    el.fileActionTitle.textContent = opts.title || '檔案操作';
+    el.fileActionMsg.textContent = opts.message || '';
+
+    if (opts.targetText) {
+      el.fileActionTarget.textContent = opts.targetText;
+      el.fileActionTarget.style.display = 'block';
+    } else {
+      el.fileActionTarget.style.display = 'none';
+    }
+
+    if (opts.renameMode) {
+      el.fileRenameRow.style.display = 'flex';
+      el.fileRenameInput.value = opts.initialStem || '';
+      if (opts.lockedExt) {
+        el.fileRenameExt.textContent = opts.lockedExt;
+        el.fileRenameExt.style.display = 'inline-flex';
+      } else {
+        el.fileRenameExt.style.display = 'none';
+      }
+    } else {
+      el.fileRenameRow.style.display = 'none';
+    }
+
+    if (opts.hint) {
+      el.fileActionHint.textContent = opts.hint;
+      el.fileActionHint.className = `action-modal-hint ${opts.danger ? 'warn' : ''}`;
+      el.fileActionHint.style.display = 'block';
+    } else {
+      el.fileActionHint.style.display = 'none';
+    }
+
+    el.btnConfirmFileAction.textContent = opts.confirmText || '確認';
+    el.btnConfirmFileAction.className = opts.danger ? 'danger-btn' : 'primary-btn';
+    el.btnConfirmFileAction.disabled = false;
+    activeFileActionHandler = opts.onConfirm || null;
+
+    el.fileActionModal.classList.add('open');
+    el.fileActionModal.setAttribute('aria-hidden', 'false');
+
+    if (opts.renameMode) {
+      setTimeout(() => {
+        el.fileRenameInput.focus();
+        el.fileRenameInput.select();
+      }, 40);
+    }
+  }
+
+  async function runActiveFileAction() {
+    if (!activeFileActionHandler || el.btnConfirmFileAction.disabled) return;
+    el.btnConfirmFileAction.disabled = true;
+    try {
+      const keepOpen = await activeFileActionHandler();
+      if (!keepOpen) closeFileActionModal();
+      else el.btnConfirmFileAction.disabled = false;
+    } catch (err) {
+      el.btnConfirmFileAction.disabled = false;
+      showToast(err.message || '操作失敗');
+    }
+  }
+
+  async function revealItemInFileManager(itemId) {
+    if (!itemId) return;
+    try {
+      const res = await fetch('/api/item/reveal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: itemId }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '無法開啟檔案位置');
+      showToast(state.platform === 'win32' ? '已在檔案總管顯示位置' : '已在 Finder 顯示位置');
+    } catch (err) {
+      showToast(`開啟失敗：${err.message}`);
+    }
+  }
+
+  function refreshActivePlayerAfterMutation(newId, preserveTime) {
+    const v = state.videos.find(x => x.id === newId);
+    if (!v) {
+      closePlayerModal();
+      return;
+    }
+    state.activeVideoId = v.id;
+    state.editingTags = [...(v.tags || [])];
+    el.editTitle.value = v.title;
+    el.editDate.value = v.date;
+    el.editDesc.value = v.description || '';
+    const shootNote = v.recorded_at
+      ? `\nSHOOT: ${v.recorded_at} (${v.recorded_source === 'metadata' ? '影片內嵌拍攝時間' : '檔案時間'})`
+      : '';
+    el.editFileInfo.textContent = `FILE: ${v.id} (${formatSize(v.size_bytes)})${shootNote}`;
+    renderPlayerInfo(v);
+    renderEditorTags();
+
+    if (preserveTime !== null) {
+      const wasPlaying = !el.mainPlayer.paused;
+      const resumeAt = preserveTime;
+      el.mainPlayer.src = v.video_url;
+      el.mainPlayer.addEventListener('loadedmetadata', () => {
+        if (resumeAt > 0 && Number.isFinite(el.mainPlayer.duration)) {
+          el.mainPlayer.currentTime = Math.min(resumeAt, el.mainPlayer.duration);
+        }
+        if (wasPlaying) el.mainPlayer.play().catch(() => {});
+      }, { once: true });
+    }
+  }
+
+  function refreshActiveReaderAfterMutation(newId, oldId) {
+    const item = state.videos.find(x => x.id === newId);
+    if (!item) {
+      closeReaderModal();
+      return;
+    }
+    state.readerItemId = item.id;
+    if (item.media_type === 'comic') {
+      state.readerPages = item.pages || [];
+      state.readerIndex = Math.min(state.readerIndex, Math.max(0, state.readerPages.length - 1));
+      el.readerScrollList.dataset.loadedId = '';
+      syncReaderItemMeta(item);
+      renderReaderView();
+    } else {
+      const idx = state.readerPages.findIndex(p => p.photoItemId === oldId || p.photoItemId === newId);
+      if (idx >= 0) {
+        state.readerPages[idx] = {
+          name: item.filename,
+          rel: item.id.replace(/^photo:/, ''),
+          url: item.image_url || item.cover_url,
+          photoItemId: item.id,
+        };
+      }
+      syncReaderItemMeta(item);
+      renderReaderView();
+    }
+  }
+
+  function openRenameDialog(itemId, source) {
+    const item = state.videos.find(x => x.id === itemId);
+    if (!item) return;
+    const { stem, ext } = splitFilenameParts(item);
+    const isFolder = item.media_type === 'comic' && !item.is_cbz;
+
+    openFileActionModal({
+      title: isFolder ? '修改資料夾名稱' : '修改實際檔名',
+      message: isFolder
+        ? '請輸入新的資料夾名稱（會直接修改硬碟上的資料夾名稱）：'
+        : '請輸入新的檔案名稱（會直接修改硬碟上的實際檔名）：',
+      renameMode: true,
+      initialStem: stem,
+      lockedExt: ext,
+      hint: isFolder
+        ? '改名後，這本圖集的標題、標籤、備註與封面設定都會自動跟著保留。'
+        : `副檔名（${ext || '無'}）已鎖定，避免檔案無法開啟；改名後標題、標籤與備註會自動跟著保留。`,
+      confirmText: '確認改名',
+      danger: false,
+      onConfirm: async () => {
+        const nextStem = el.fileRenameInput.value.trim();
+        if (!nextStem) {
+          showToast('新名稱不可為空白');
+          el.fileRenameInput.focus();
+          return true;
+        }
+        const curTime = source === 'video' ? (el.mainPlayer.currentTime || 0) : null;
+        const res = await fetch('/api/item/rename', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id, new_stem: nextStem }),
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || '改名失敗');
+        if (data.unchanged) {
+          showToast('檔名沒有變更');
+          return false;
+        }
+        syncLibraryData(data.library);
+        if (source === 'video') refreshActivePlayerAfterMutation(data.new_id, curTime);
+        else refreshActiveReaderAfterMutation(data.new_id, item.id);
+        showToast(`已更名為「${data.new_filename}」`);
+        return false;
+      },
+    });
+  }
+
+  function openResetDialog(itemId, source) {
+    const item = state.videos.find(x => x.id === itemId);
+    if (!item) return;
+
+    openFileActionModal({
+      title: '重置自訂資訊',
+      message: '確定要清除這個項目的自訂標題、日期、標籤、備註與自訂封面嗎？',
+      targetText: item.filename,
+      hint: '此操作只會清除 Shrink 記錄的文字與封面設定，絕對不會修改或刪除你的原始檔案。',
+      confirmText: '確認重置',
+      danger: false,
+      onConfirm: async () => {
+        const res = await fetch('/api/item/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id }),
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || '重置失敗');
+        syncLibraryData(data.library);
+        if (source === 'video') refreshActivePlayerAfterMutation(item.id, null);
+        else refreshActiveReaderAfterMutation(item.id, item.id);
+        showToast('已恢復為檔案原始資訊');
+        return false;
+      },
+    });
+  }
+
+  function openTrashDialog(itemId, source) {
+    const item = state.videos.find(x => x.id === itemId);
+    if (!item) return;
+    const trashName = getTrashLabel();
+    const isFolder = item.media_type === 'comic' && !item.is_cbz;
+    const relDisplay = item.id.replace(/^(cbz|photo|comic):/, '');
+
+    openFileActionModal({
+      title: `移到${trashName}`,
+      message: isFolder
+        ? `確定要將整個圖集資料夾（內含 ${item.page_count || 0} 張圖片）移到系統「${trashName}」嗎？`
+        : `確定要將這個檔案移到系統「${trashName}」嗎？`,
+      targetText: `${item.filename}\n路徑：${relDisplay}`,
+      hint: `這不是永久刪除——檔案會安全移進電腦的「${trashName}」，如果反悔，隨時可以從${trashName}放回原處。`,
+      confirmText: `確認移到${trashName}`,
+      danger: true,
+      onConfirm: async () => {
+        if (source === 'video') {
+          el.mainPlayer.pause();
+          el.mainPlayer.removeAttribute('src');
+          el.mainPlayer.load();
+        }
+        const res = await fetch('/api/item/trash', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.id }),
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || `移到${trashName}失敗`);
+        syncLibraryData(data.library);
+
+        if (source === 'video') {
+          closePlayerModal();
+        } else if (item.media_type === 'photo') {
+          const removedIdx = state.readerPages.findIndex(p => p.photoItemId === item.id);
+          if (removedIdx >= 0) state.readerPages.splice(removedIdx, 1);
+          if (state.readerPages.length === 0) {
+            closeReaderModal();
+          } else {
+            state.readerIndex = Math.min(state.readerIndex, state.readerPages.length - 1);
+            renderReaderView();
+          }
+        } else {
+          closeReaderModal();
+        }
+        showToast(`已將「${data.trashed_name}」移到${trashName}`);
+        return false;
+      },
+    });
+  }
+
   async function bootApp() {
     try {
       const res = await fetch('/api/library');
       const data = await res.json();
-      state.workspaces = data.workspaces || [];
-      state.activeWorkspace = data.workspace || null;
-      state.wsSettings = data.settings || { enable_images: false };
-      state.videos = data.videos || [];
-      state.tagGroups = data.tag_groups || {};
-      renderWorkspaceDock();
-      renderFolderTree();
-      renderMediaTypeBar();
-      renderYearFilter();
-      renderTagBar();
-      renderLibrary();
+      syncLibraryData(data);
       if (data.needs_workspace || !state.activeWorkspace) {
         openWorkspaceModal(true);
       }
@@ -4514,7 +5177,19 @@
 
   // ── Events ──
   el.btnToggleSidebar.onclick = () => applySidebar(!state.sidebarCollapsed);
-  el.btnGrid.onclick = () => applyViewMode('grid');
+  el.btnGrid.onclick = () => {
+    if (state.viewMode === 'grid') {
+      state.gridRatio = state.gridRatio === 'fixed' ? 'natural' : 'fixed';
+      localStorage.setItem('shrink_grid_ratio', state.gridRatio);
+      updateGridButtonVisual();
+      renderLibrary();
+      showToast(state.gridRatio === 'natural'
+        ? '網格：動態比例（依照片／影片原始長寬顯示）'
+        : '網格：固定比例（整齊排版）');
+    } else {
+      applyViewMode('grid');
+    }
+  };
   el.btnList.onclick = () => applyViewMode('list');
   el.btnTheme.onclick = () => applyTheme(state.theme === 'dark' ? 'light' : 'dark');
   el.btnSettings.onclick = () => openSettingsModal('display');
@@ -4623,10 +5298,28 @@
     state.gridWidth = parseInt(btn.dataset.width, 10);
     applyDisplayPrefs();
   });
-  el.densityPresets.addEventListener('click', e => {
+  el.cardGapRange.oninput = e => {
+    state.cardGap = parseInt(e.target.value, 10);
+    applyDisplayPrefs();
+  };
+  el.cardGapPresets.addEventListener('click', e => {
     const btn = e.target.closest('.preset-btn');
     if (!btn) return;
-    state.density = btn.dataset.density;
+    state.cardGap = parseInt(btn.dataset.gap, 10);
+    applyDisplayPrefs();
+  });
+  el.cardFieldsPresets.addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    const key = btn.dataset.field;
+    state.cardFields[key] = !state.cardFields[key];
+    applyDisplayPrefs();
+    renderLibrary();
+  });
+  el.textFitPresets.addEventListener('click', e => {
+    const btn = e.target.closest('.preset-btn');
+    if (!btn) return;
+    state.textFit = btn.dataset.textfit;
     applyDisplayPrefs();
   });
   el.fontFamilyPresets.addEventListener('click', e => {
@@ -4644,10 +5337,13 @@
   el.btnResetDisplay.onclick = () => {
     state.cardStyle = 'pixel';
     state.gridWidth = 280;
-    state.density = 'normal';
+    state.cardGap = 16;
+    state.cardFields = { ...DEFAULT_CARD_FIELDS };
+    state.textFit = 'ellipsis';
     state.fontFamily = 'sans';
     state.fontScale = 1;
     applyDisplayPrefs();
+    renderLibrary();
     showToast('已重設顯示設定');
   };
   const doAddTagGroup = () => {
@@ -4675,12 +5371,6 @@
     if (e.target === el.workspaceModal && state.activeWorkspace) closeWorkspaceModal();
   });
 
-  el.previewModeSelect.value = state.previewMode;
-  el.previewModeSelect.onchange = e => {
-    state.previewMode = e.target.value;
-    localStorage.setItem('shrink_preview', state.previewMode);
-    previewEngine.stop();
-  };
   el.yearFilterSelect.onchange = e => { state.selectedYear = e.target.value; updateHeaderFilterBadges(); renderLibrary(); };
   el.groupBySelect.value = state.groupBy;
   el.groupBySelect.onchange = e => { state.groupBy = e.target.value; localStorage.setItem('shrink_group', state.groupBy); updateHeaderFilterBadges(); renderLibrary(); };
@@ -4850,6 +5540,26 @@
   el.btnCloseReaderEditor.onclick = () => setReaderEditorOpen(false);
   el.btnCancelReaderEdit.onclick = () => setReaderEditorOpen(false);
   el.btnSaveReaderEdit.onclick = saveReaderEdit;
+
+  el.btnVideoReveal.onclick = () => revealItemInFileManager(state.activeVideoId);
+  el.btnVideoRename.onclick = () => openRenameDialog(state.activeVideoId, 'video');
+  el.btnVideoReset.onclick = () => openResetDialog(state.activeVideoId, 'video');
+  el.btnVideoTrash.onclick = () => openTrashDialog(state.activeVideoId, 'video');
+
+  el.btnReaderReveal.onclick = () => revealItemInFileManager(state.readerItemId);
+  el.btnReaderRename.onclick = () => openRenameDialog(state.readerItemId, 'reader');
+  el.btnReaderReset.onclick = () => openResetDialog(state.readerItemId, 'reader');
+  el.btnReaderTrash.onclick = () => openTrashDialog(state.readerItemId, 'reader');
+
+  el.btnCloseFileAction.onclick = closeFileActionModal;
+  el.btnCancelFileAction.onclick = closeFileActionModal;
+  el.btnConfirmFileAction.onclick = runActiveFileAction;
+  el.fileActionModal.addEventListener('click', e => {
+    if (e.target === el.fileActionModal) closeFileActionModal();
+  });
+  el.fileRenameInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); runActiveFileAction(); }
+  });
   el.rEditTagInput.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addReaderTagFromInput(); }
     else if (e.key === 'Backspace' && !el.rEditTagInput.value && state.readerEditingTags.length > 0) {
@@ -4863,12 +5573,15 @@
 
     if (e.key === 'Escape') {
       if (document.fullscreenElement) return;
-      if (el.readerModal.classList.contains('open')) closeReaderModal();
+      if (el.fileActionModal.classList.contains('open')) closeFileActionModal();
+      else if (el.readerModal.classList.contains('open')) closeReaderModal();
       else if (el.playerModal.classList.contains('open')) closePlayerModal();
       else if (el.settingsModal.classList.contains('open')) closeSettingsModal();
       else if (el.workspaceModal.classList.contains('open') && state.activeWorkspace) closeWorkspaceModal();
       return;
     }
+
+    if (el.fileActionModal.classList.contains('open')) return;
 
     if (el.readerModal.classList.contains('open')) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {

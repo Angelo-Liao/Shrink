@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "0.8.1"
+APP_VERSION = "0.9.0"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
@@ -607,6 +607,104 @@ def pick_native_folder() -> dict[str, Any]:
     return {"ok": False, "error": "目前作業系統不支援原生資料夾選擇視窗，請直接貼上路徑"}
 
 
+INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def reveal_in_file_manager(target: Path) -> None:
+    """在系統檔案總管中顯示並選取指定檔案或資料夾（macOS Finder / Windows 檔案總管）。"""
+    if sys.platform == "darwin":
+        proc = subprocess.run(
+            ["open", "-R", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or "").strip() or "無法在 Finder 中顯示此項目")
+        return
+
+    if sys.platform == "win32":
+        # Windows explorer.exe often returns exit code 1 even on success; only catch OS errors.
+        subprocess.run(["explorer", f"/select,{str(target)}"], timeout=15)
+        return
+
+    # Linux fallback: open containing directory (or the folder itself)
+    open_target = target if target.is_dir() else target.parent
+    if shutil.which("xdg-open"):
+        subprocess.run(["xdg-open", str(open_target)], timeout=15)
+        return
+    raise RuntimeError("目前作業系統不支援開啟檔案總管")
+
+
+def move_to_system_trash(target: Path) -> None:
+    """安全將檔案或資料夾移至系統垃圾桶／資源回收筒（絕不永久刪除）。"""
+    if sys.platform == "darwin":
+        script = (
+            'on run argv\n'
+            '  set targetPath to item 1 of argv\n'
+            '  tell application "Finder" to delete (POSIX file targetPath as alias)\n'
+            'end run'
+        )
+        try:
+            proc = subprocess.run(
+                ["osascript", "-e", script, str(target)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("找不到 osascript，無法移至垃圾桶") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("移至 Finder 垃圾桶逾時，請再試一次") from exc
+
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()
+            if "-1743" in err or "Not authorized" in err:
+                raise RuntimeError(
+                    "macOS 尚未授權終端機控制 Finder，請至「系統設定 → 隱私權與安全性 → 自動化」開啟 Finder 權限後再試"
+                )
+            raise RuntimeError(err or "無法移至系統垃圾桶")
+        return
+
+    if sys.platform == "win32":
+        method = "DeleteDirectory" if target.is_dir() else "DeleteFile"
+        ps_script = (
+            "Add-Type -AssemblyName Microsoft.VisualBasic; "
+            f"[Microsoft.VisualBasic.FileIO.FileSystem]::{method}("
+            "$env:SHRINK_TRASH_TARGET, "
+            "[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, "
+            "[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)"
+        )
+        env = os.environ.copy()
+        env["SHRINK_TRASH_TARGET"] = str(target)
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=30,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("找不到 PowerShell，無法移至資源回收筒") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("移至資源回收筒逾時，請再試一次") from exc
+
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()
+            raise RuntimeError(err or "無法移至 Windows 資源回收筒")
+        return
+
+    if shutil.which("gio"):
+        proc = subprocess.run(["gio", "trash", str(target)], capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or "").strip() or "無法移至系統垃圾桶")
+        return
+
+    raise RuntimeError("目前作業系統不支援安全移至系統垃圾桶（為保護檔案安全，不執行永久刪除）")
+
+
 class LibraryStore:
     """集中管理 shrink_config.json、metadata.json (v2) 與多工作區掃描。"""
 
@@ -1176,6 +1274,8 @@ class LibraryStore:
             or (isinstance(exact.get("tags"), list) and len(exact["tags"]) > 0)
             or (isinstance(exact.get("custom_date"), str) and exact["custom_date"].strip())
         )
+        if exact.get("_reset"):
+            return exact
         if has_exact_edit:
             return exact
 
@@ -1209,6 +1309,7 @@ class LibraryStore:
         if active_ws is None or not active_ws.exists() or not active_ws.is_dir():
             return {
                 "ok": True,
+                "platform": sys.platform,
                 "needs_workspace": True,
                 "workspace": None,
                 "workspaces": workspaces_list,
@@ -1685,6 +1786,7 @@ class LibraryStore:
         items.sort(key=lambda x: (x["date"], x["title"].lower()), reverse=True)
         return {
             "ok": True,
+            "platform": sys.platform,
             "needs_workspace": False,
             "workspace": {
                 "name": _workspace_name(video_root),
@@ -1709,6 +1811,7 @@ class LibraryStore:
             meta = self._load_metadata_unlocked()
             ws_bucket = meta["workspaces"].setdefault(ws_key, {})
             entry = ws_bucket.setdefault(video_id, {})
+            entry.pop("_reset", None)
 
             if "title" in payload:
                 entry["title"] = str(payload["title"]).strip()
@@ -1867,6 +1970,227 @@ class LibraryStore:
             self._save_metadata_unlocked(meta)
 
         return self._thumb_url(ws_token, normalized, target.stat().st_mtime)
+
+    # ── Safe File Management (Reveal / Rename / Reset / Trash) ──
+
+    def _parse_item_id(self, item_id: str) -> tuple[str, str]:
+        raw = item_id.strip()
+        if raw.startswith("cbz:"):
+            return "cbz", raw[4:]
+        if raw.startswith("photo:"):
+            return "photo", raw[6:]
+        if raw.startswith("comic:"):
+            return "comic", raw[6:]
+        return "video", raw
+
+    def _format_item_id(self, kind: str, rel_posix: str) -> str:
+        if kind == "video":
+            return rel_posix
+        return f"{kind}:{rel_posix}"
+
+    def _resolve_item_target(self, item_id: str) -> tuple[Path, str, str, Path]:
+        video_root = self._require_active_root()
+        kind, raw_rel = self._parse_item_id(item_id)
+        if not raw_rel:
+            raise ValueError("缺少項目路徑")
+
+        normalized = posixpath.normpath("/" + raw_rel).lstrip("/")
+        if not normalized or normalized == ".":
+            raise ValueError("不可直接對工作區根目錄執行此操作")
+
+        candidates = [normalized]
+        nfc = unicodedata.normalize("NFC", normalized)
+        nfd = unicodedata.normalize("NFD", normalized)
+        if nfc not in candidates:
+            candidates.append(nfc)
+        if nfd not in candidates:
+            candidates.append(nfd)
+
+        expect_dir = kind == "comic"
+        for cand in candidates:
+            target = (video_root / cand).resolve()
+            try:
+                target.relative_to(video_root)
+            except ValueError as exc:
+                raise ValueError("無效的檔案路徑") from exc
+            if target == video_root:
+                raise ValueError("不可直接對工作區根目錄執行此操作")
+            if target.exists() and (target.is_dir() if expect_dir else target.is_file()):
+                return video_root, kind, self._rel_posix(video_root, target), target
+
+        raise FileNotFoundError("找不到指定的檔案或資料夾（可能已被移動或刪除）")
+
+    def reveal_item(self, item_id: str) -> dict[str, Any]:
+        _root, _kind, _rel, target = self._resolve_item_target(item_id)
+        reveal_in_file_manager(target)
+        return {"ok": True, "path": str(target)}
+
+    def reset_item_metadata(self, item_id: str) -> dict[str, Any]:
+        video_root, _kind, _rel, _target = self._resolve_item_target(item_id)
+        ws_key = str(video_root)
+
+        with self._lock:
+            meta = self._load_metadata_unlocked()
+            ws_bucket = meta["workspaces"].setdefault(ws_key, {})
+            existing = ws_bucket.get(item_id)
+            preserved: dict[str, Any] = {"_reset": True}
+            if isinstance(existing, dict):
+                for keep_key in ("duration", "width", "height", "_size"):
+                    if keep_key in existing:
+                        preserved[keep_key] = existing[keep_key]
+            ws_bucket[item_id] = preserved
+            self._save_metadata_unlocked(meta)
+
+        return {"ok": True, "id": item_id, "library": self.scan_library()}
+
+    def rename_item(self, item_id: str, new_stem_raw: str) -> dict[str, Any]:
+        video_root, kind, old_rel, target = self._resolve_item_target(item_id)
+        ws_key = str(video_root)
+
+        new_stem = str(new_stem_raw or "").strip()
+        if not new_stem:
+            raise ValueError("新檔名不可為空白")
+        if new_stem in (".", "..") or new_stem.startswith("."):
+            raise ValueError("檔名不可為「.」、「..」或以點號開頭")
+        if new_stem.endswith(".") or INVALID_FILENAME_RE.search(new_stem):
+            raise ValueError('檔名不可包含特殊字元（/ \\ : * ? " < > |）或以點號結尾')
+
+        if kind == "comic":
+            new_name = new_stem
+        else:
+            # Extension is strictly locked for files
+            new_name = new_stem + target.suffix
+
+        if new_name == target.name:
+            return {
+                "ok": True,
+                "old_id": item_id,
+                "new_id": item_id,
+                "new_filename": target.name,
+                "unchanged": True,
+                "library": self.scan_library(),
+            }
+
+        new_path = target.parent / new_name
+        try:
+            new_path.resolve().relative_to(video_root)
+        except ValueError as exc:
+            raise ValueError("目標檔名超出工作區範圍") from exc
+
+        is_case_only_rename = False
+        if new_path.exists():
+            try:
+                is_case_only_rename = os.path.samefile(target, new_path)
+            except OSError:
+                is_case_only_rename = False
+            if not is_case_only_rename:
+                raise ValueError(f"同資料夾已存在「{new_name}」，請換一個名稱")
+
+        # For videos without an explicit cover in metadata, preserve an existing same-stem cover link
+        preserved_cover_rel: str | None = None
+        if kind == "video":
+            try:
+                old_stem_l = target.stem.lower()
+                for sib in target.parent.iterdir():
+                    if (
+                        sib.is_file()
+                        and not sib.name.startswith(".")
+                        and not sib.name.startswith("._")
+                        and sib.suffix.lower() in IMAGE_EXTS
+                        and sib.stem.lower() == old_stem_l
+                    ):
+                        preserved_cover_rel = self._rel_posix(video_root, sib)
+                        break
+            except OSError:
+                preserved_cover_rel = None
+
+        try:
+            if is_case_only_rename:
+                tmp_hop = target.parent / f".shrink_rename_tmp_{os.getpid()}_{threading.get_ident()}{target.suffix}"
+                target.rename(tmp_hop)
+                try:
+                    tmp_hop.rename(new_path)
+                except OSError:
+                    tmp_hop.rename(target)
+                    raise
+            else:
+                target.rename(new_path)
+        except OSError as exc:
+            raise RuntimeError(f"無法重新命名：{exc}") from exc
+
+        new_rel = self._rel_posix(video_root, new_path)
+        new_id = self._format_item_id(kind, new_rel)
+
+        with self._lock:
+            meta = self._load_metadata_unlocked()
+            ws_bucket = meta["workspaces"].setdefault(ws_key, {})
+
+            entry = ws_bucket.pop(item_id, None)
+            if not isinstance(entry, dict):
+                entry = {}
+
+            if kind == "video" and preserved_cover_rel and not entry.get("cover"):
+                entry["cover"] = preserved_cover_rel
+
+            if kind == "comic":
+                old_prefix = old_rel + "/"
+                new_prefix = new_rel + "/"
+                if isinstance(entry.get("cover"), str) and entry["cover"].startswith(old_prefix):
+                    entry["cover"] = new_prefix + entry["cover"][len(old_prefix):]
+
+                # Also migrate any child entries inside the renamed folder
+                migrated_children: list[tuple[str, str, Any]] = []
+                for k in list(ws_bucket.keys()):
+                    ckind, crel = self._parse_item_id(k)
+                    if crel.startswith(old_prefix):
+                        ncrel = new_prefix + crel[len(old_prefix):]
+                        nckey = self._format_item_id(ckind, ncrel)
+                        cval = ws_bucket.pop(k)
+                        if isinstance(cval, dict) and isinstance(cval.get("cover"), str) and cval["cover"].startswith(old_prefix):
+                            cval["cover"] = new_prefix + cval["cover"][len(old_prefix):]
+                        migrated_children.append((nckey, ncrel, cval))
+                for nckey, _ncrel, cval in migrated_children:
+                    ws_bucket[nckey] = cval
+
+            if entry:
+                ws_bucket[new_id] = entry
+
+            self._save_metadata_unlocked(meta)
+
+        return {
+            "ok": True,
+            "old_id": item_id,
+            "new_id": new_id,
+            "new_filename": new_path.name,
+            "library": self.scan_library(),
+        }
+
+    def trash_item(self, item_id: str) -> dict[str, Any]:
+        video_root, kind, old_rel, target = self._resolve_item_target(item_id)
+        ws_key = str(video_root)
+        trashed_name = target.name
+
+        move_to_system_trash(target)
+
+        with self._lock:
+            meta = self._load_metadata_unlocked()
+            ws_bucket = meta["workspaces"].get(ws_key)
+            if isinstance(ws_bucket, dict):
+                ws_bucket.pop(item_id, None)
+                if kind == "comic":
+                    old_prefix = old_rel + "/"
+                    for k in list(ws_bucket.keys()):
+                        _ckind, crel = self._parse_item_id(k)
+                        if crel.startswith(old_prefix):
+                            ws_bucket.pop(k, None)
+                self._save_metadata_unlocked(meta)
+
+        return {
+            "ok": True,
+            "trashed_id": item_id,
+            "trashed_name": trashed_name,
+            "library": self.scan_library(),
+        }
 
     def resolve_media_path(self, raw_rel_path: str) -> tuple[Path | None, int]:
         """解析 /media/<rel_path>，回傳 (Path, HTTPStatus)。含路徑穿越防護與 NFC/NFD 容錯。"""
@@ -2052,6 +2376,29 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
                     str(body.get("image_data", "")),
                 )
                 self._send_json({"ok": True, "cover_url": cover_url})
+                return
+
+            if path == "/api/item/reveal":
+                result = self.store.reveal_item(str(body.get("id", "")))
+                self._send_json(result)
+                return
+
+            if path == "/api/item/rename":
+                result = self.store.rename_item(
+                    str(body.get("id", "")),
+                    str(body.get("new_stem", "")),
+                )
+                self._send_json(result)
+                return
+
+            if path == "/api/item/reset":
+                result = self.store.reset_item_metadata(str(body.get("id", "")))
+                self._send_json(result)
+                return
+
+            if path == "/api/item/trash":
+                result = self.store.trash_item(str(body.get("id", "")))
+                self._send_json(result)
                 return
 
             self._send_json({"ok": False, "error": f"找不到端點：{path}"}, HTTPStatus.NOT_FOUND)
