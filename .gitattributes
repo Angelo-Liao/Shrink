@@ -1,0 +1,6 @@
+# Windows 批次檔必須是 CRLF，否則 cmd.exe 會解析錯誤（雙擊打不開）
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+# macOS / shell 腳本必須是 LF
+*.command text eol=lf
+*.sh      text eol=lf

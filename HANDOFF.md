@@ -8,7 +8,7 @@
 
 - **專案名稱**：Shrink（私人離線生活影片、相片與漫畫瀏覽器）
 - **現行版本**：`v0.9.0`（Git `main` 分支已對齊最新穩定版；已建立 `.gitignore` 保護隱私資料）
-- **使用者環境**：macOS（Apple Silicon MacBook Air，預設瀏覽器為 Chrome，常瀏覽外接硬碟如 `/Volumes/AngeloPhoto/...`）
+- **使用者環境**：macOS（Apple Silicon MacBook Air，預設瀏覽器為 Chrome，常瀏覽外接硬碟如 `/Volumes/AngeloPhoto/...`）；**亦會把整個 Shrink 資料夾放在外接硬碟（exFAT，如 `F:\Shrink`）直接拿到 Windows 電腦上測試**，Mac 與 Windows 共用同一份工作目錄。
 - **溝通偏好**：
   - **一律使用繁體中文回覆**（使用者常以語音輸入，轉出文字可能是簡體中文，除非明確要求，否則一律以繁體中文作答）。
   - 使用者非技術背景，回覆請用**自然口語、清楚易懂的說明**，不需解釋底層技術細節。
@@ -29,11 +29,12 @@ Shrink/
 ├── server.py               # 本機多執行緒 HTTP/1.1 伺服器、工作區/媒體掃描、縮圖快取、CBZ 與 ASS/SRT 字幕解析
 ├── index.html              # 單檔離線前端（Obsidian 側欄 + 雙風格網格 + 劇院播放器 + 漫畫/相片閱讀器 + 設定）
 ├── .gitignore              # 排除 shrink_config.json、metadata.json、.thumb_cache/、.DS_Store 等私密與暫存檔
+├── .gitattributes          # 強制 *.bat 為 CRLF、*.command 為 LF（跨平台換行保護）
 ├── shrink_config.json      # [本機忽略] 記錄最後工作區與歷史工作區清單
 ├── metadata.json           # [本機忽略] v2 集中式資料庫（標題、標籤、備註、工作區設定、片長/解析度快取）
 ├── .thumb_cache/           # [本機忽略] 本機 SSD 高速縮圖快取（macOS sips 產生 ~25KB JPEG，快取命中 ~0.2ms）
 ├── 點我開啟_Mac.command     # macOS 雙擊啟動腳本（已設 chmod +x）
-├── 點我開啟_Win.bat         # Windows 雙擊啟動腳本
+├── 點我開啟_Win.bat         # Windows 雙擊啟動腳本（必須 CRLF 換行、UTF-8 無 BOM；中文只能出現在 echo 行）
 ├── README.md               # 使用者操作手冊
 ├── VISION.md               # 產品願景與功能規格
 ├── HANDOFF.md              # 本文件（技術交接與設計決策脈絡）
@@ -140,7 +141,16 @@ Shrink/
   - `enable_cbz` 為獨立開關，專門免解壓讀取 `.cbz` 漫畫檔。
 - **網格比例規則**：影片維持 `16:9`；散裝照片統一鎖定 `4:3`（避免直照撐出整排空白洞，點開閱讀器仍為完整原比例）；漫畫／圖集封面採自適應比例（直式書本／橫式相簿）。
 - **拍攝時間讀取**：純 Python 快速尋址解析 MP4/MOV/M4V 的 QuickTime `com.apple.quicktime.creationdate` 與 `mvhd`，支援拍攝年份篩選、拍攝年月分組與拍攝時間排序。
+- **照片 EXIF 拍攝時間**：JPEG 以串流尋址讀取標記（不再受 64 KB 檔頭限制，超大 EXIF/XMP/ICC 也能讀到 SOF 尺寸），依序採用 `DateTimeOriginal` → `DateTimeDigitized` → `DateTime`；無 EXIF 時退回檔案建立／修改時間中較早者。項目回傳 `recorded_source`（`exif` / `metadata` / `file`）與 `has_custom_date`。
+- **顯示日期來源（設定頁）**：「拍攝日期優先（預設）」／「跟隨排序自動切換」／「檔案修改日期」；使用者自訂日期永遠優先顯示。網格縮圖（`/thumb/` 560px）載入後**不可**覆寫照片原始解析度。
 - **百倍相片載入加速**：HTTP/1.1 Keep-Alive ＋ macOS `sips -Z 560` 本機 `.thumb_cache/` ＋ 純 Python 檔頭原圖尺寸讀取（含 JPEG EXIF 方向並避開 XMP 覆蓋）＋ `content-visibility: auto`。
+
+### Windows 相容性注意事項
+- **啟動腳本換行**：`點我開啟_Win.bat` 若被存成 LF 換行，cmd.exe 會解析錯亂、雙擊閃退（曾發生過）。已加 `.gitattributes` 保護；在 Mac 編輯此檔時務必維持 CRLF。
+- **UTF-8 批次檔限制**：`chcp 65001` 下，`rem` 註解中的中文會被 cmd 切碎成怪指令（如 `'exe' is not recognized`），註解一律用英文，中文只放在 `echo`。
+- **Python 偵測**：先試 `py -3 --version` 再試 `python --version`（WindowsApps 的 `python.exe` 假捷徑在未安裝時只會開 Microsoft Store，`where python` 無法判斷）。
+- **工作區路徑不跨平台**：`shrink_config.json` 記錄的 Mac 路徑（`/Users/...`、`/Volumes/...`）在 Windows 上會自動顯示「尚未指定」，重新選擇資料夾即可。
+- **Git**：exFAT 不記錄擁有者與執行權限，Windows 上操作需 `-c safe.directory=F:/Shrink -c core.filemode=false`，以免誤把 `.command` / `server.py` 的 `100755` 權限改成 `100644`。
 
 ### 播放器與閱讀器體驗
 - **劇院優先影片播放器**：點開先專心看片（窄邊框緊湊視窗），影片下方顯示資訊、**`-10m` / `-1m` / `-10s` / `+10s` / `+1m` / `+10m`** 快轉倒退鈕（鍵盤 `←` / `→` 進退 10 秒、`Shift + ←/→` 進退 1 分鐘、空白鍵播放暫停、`F` 全螢幕）、倍速切換、字幕軌選擇、「擷取畫面為封面」與「編輯影片資訊」（點擊才展開右側編輯欄）。
