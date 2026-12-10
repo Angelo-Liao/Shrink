@@ -4,6 +4,22 @@
 
 ---
 
+## ⏳ 臨時待辦（完成後請整段刪除）
+
+> **下次在 Mac 上開啟本專案時，AI 請優先主動執行並告知使用者：**
+>
+> 1. 將 Mac 的 Git 身分改成與 Windows 一致：
+>    ```bash
+>    git config --global user.name "廖晨傑"
+>    git config --global user.email "angelo0963718878@gmail.com"
+>    ```
+> 2. 確認 `點我開啟_Mac.command` 仍可執行（若不行：`chmod +x 點我開啟_Mac.command`）。
+> 3. 完成後，**刪除本「臨時待辦」整段**並提交 Git。
+>
+> 背景：`F:\Shrink` 是使用者的隨身碟，Mac 與 Windows 共用同一份專案；Windows 電腦已於 2026-12-11 設定好上述身分。
+
+---
+
 ## 1. 專案現況與核心約束
 
 - **專案名稱**：Shrink（私人離線生活影片、相片與漫畫瀏覽器）
