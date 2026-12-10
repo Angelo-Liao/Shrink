@@ -1500,6 +1500,115 @@
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+  /* ── Pixel Block Green Scan Progress Overlay ── */
+  .scan-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 220;
+    background: rgba(12, 16, 22, 0.62);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s ease;
+  }
+  .scan-overlay.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .scan-card {
+    width: min(460px, 92vw);
+    background: var(--surface);
+    border: 2px solid var(--border-strong);
+    box-shadow: 6px 6px 0 var(--pixel-shadow-strong);
+    padding: 18px 20px 16px;
+  }
+  .scan-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .scan-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .scan-pct {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: #38B764;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .scan-bar-frame {
+    background: #101419;
+    border: 2px solid var(--border-strong);
+    padding: 4px;
+    display: grid;
+    grid-template-columns: repeat(20, 1fr);
+    gap: 3px;
+    box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.5);
+  }
+  .scan-block {
+    height: 18px;
+    background: #1C222B;
+    border: 1px solid #2A323F;
+    transition: background-color 0.08s linear, border-color 0.08s linear, box-shadow 0.08s linear;
+  }
+  .scan-block.filled {
+    background: #38B764;
+    border-color: #6EE796;
+    box-shadow: inset 0 -3px 0 #237A43, inset 0 2px 0 #7FF0A5;
+  }
+  .scan-block.active-head {
+    background: #52D67F;
+    border-color: #A7F3C0;
+    box-shadow: 0 0 8px rgba(82, 214, 127, 0.65), inset 0 -3px 0 #2A924F;
+  }
+  .scan-foot {
+    margin-top: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .scan-actions {
+    margin-top: 14px;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .scan-cancel-btn {
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+    background: var(--surface-2);
+    border: 2px solid var(--border-strong);
+    box-shadow: 2px 2px 0 var(--pixel-shadow);
+    cursor: pointer;
+    transition: transform 0.08s ease, border-color 0.1s ease, color 0.1s ease;
+  }
+  .scan-cancel-btn:hover {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+  .scan-cancel-btn:active {
+    transform: translate(1px, 1px);
+    box-shadow: 1px 1px 0 var(--pixel-shadow);
+  }
+
   /* ── Settings Modal ── */
   .settings-modal {
     width: min(640px, 100%);
@@ -2722,6 +2831,24 @@
   </div>
 </div>
 
+<!-- Pixel Block Green Scan Progress Overlay -->
+<div class="scan-overlay" id="scanProgressOverlay" aria-hidden="true">
+  <div class="scan-card" role="status" aria-live="polite">
+    <div class="scan-head">
+      <div class="scan-title" id="scanProgressTitle">正在載入資料夾...</div>
+      <div class="scan-pct" id="scanProgressPct">0%</div>
+    </div>
+    <div class="scan-bar-frame" id="scanProgressBar"></div>
+    <div class="scan-foot">
+      <span id="scanProgressDetail">正在清點檔案...</span>
+      <span id="scanProgressHint">請稍候</span>
+    </div>
+    <div class="scan-actions">
+      <button type="button" class="scan-cancel-btn" id="btnCancelScan" title="立刻停止目前資料夾掃描 (Esc)">停止載入</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -2969,6 +3096,13 @@
     btnCancelReaderEdit: document.getElementById('btnCancelReaderEdit'),
     btnSaveReaderEdit: document.getElementById('btnSaveReaderEdit'),
     fileActionModal: document.getElementById('fileActionModal'),
+    scanProgressOverlay: document.getElementById('scanProgressOverlay'),
+    scanProgressTitle: document.getElementById('scanProgressTitle'),
+    scanProgressPct: document.getElementById('scanProgressPct'),
+    scanProgressBar: document.getElementById('scanProgressBar'),
+    scanProgressDetail: document.getElementById('scanProgressDetail'),
+    scanProgressHint: document.getElementById('scanProgressHint'),
+    btnCancelScan: document.getElementById('btnCancelScan'),
     fileActionTitle: document.getElementById('fileActionTitle'),
     fileActionMsg: document.getElementById('fileActionMsg'),
     fileActionTarget: document.getElementById('fileActionTarget'),
@@ -2988,6 +3122,175 @@
     el.toast.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2300);
+  }
+
+  // ── Pixel-Block Green Progress Bar Controller ──
+  const SCAN_BLOCK_COUNT = 20;
+  const scanBlocks = [];
+  if (el.scanProgressBar) {
+    for (let i = 0; i < SCAN_BLOCK_COUNT; i++) {
+      const b = document.createElement('div');
+      b.className = 'scan-block';
+      el.scanProgressBar.appendChild(b);
+      scanBlocks.push(b);
+    }
+  }
+
+  function paintScanBlocks(filledCount, headIdx) {
+    for (let i = 0; i < scanBlocks.length; i++) {
+      const b = scanBlocks[i];
+      if (i === headIdx) {
+        b.className = 'scan-block active-head';
+      } else if (i < filledCount) {
+        b.className = 'scan-block filled';
+      } else {
+        b.className = 'scan-block';
+      }
+    }
+  }
+
+  let activeScanCancelFn = null;
+
+  if (el.btnCancelScan) {
+    el.btnCancelScan.addEventListener('click', () => {
+      if (activeScanCancelFn) activeScanCancelFn();
+    });
+  }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && activeScanCancelFn && el.scanProgressOverlay.classList.contains('open')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      activeScanCancelFn();
+    }
+  }, true);
+
+  async function withScanProgress(label, immediate, taskFn) {
+    let finished = false;
+    let cancelled = false;
+    let shown = false;
+    let shownAt = 0;
+    let pollTimer = null;
+    let animTick = 0;
+    let lastTotal = 0;
+    const controller = new AbortController();
+
+    const closeOverlay = () => {
+      el.scanProgressOverlay.classList.remove('open');
+      el.scanProgressOverlay.setAttribute('aria-hidden', 'true');
+      shown = false;
+    };
+
+    const showOverlay = () => {
+      if (finished || cancelled || shown) return;
+      shown = true;
+      shownAt = performance.now();
+      el.scanProgressTitle.textContent = label || '正在掃描資料夾...';
+      el.scanProgressPct.textContent = '0%';
+      el.scanProgressDetail.textContent = '正在清點檔案...';
+      el.scanProgressHint.textContent = '請稍候';
+      el.btnCancelScan.disabled = false;
+      el.btnCancelScan.textContent = '停止載入';
+      paintScanBlocks(0, 0);
+      el.scanProgressOverlay.classList.add('open');
+      el.scanProgressOverlay.setAttribute('aria-hidden', 'false');
+    };
+
+    activeScanCancelFn = () => {
+      if (finished || cancelled) return;
+      cancelled = true;
+      finished = true;
+      if (showDelayTimer) clearTimeout(showDelayTimer);
+      clearInterval(pollTimer);
+      activeScanCancelFn = null;
+      closeOverlay();
+      fetch('/api/scan-cancel', { method: 'POST' }).catch(() => {});
+      controller.abort();
+    };
+
+    const showDelayTimer = immediate ? null : setTimeout(showOverlay, 160);
+    if (immediate) showOverlay();
+
+    const pollOnce = async () => {
+      if (finished || cancelled) return;
+      animTick++;
+      try {
+        const res = await fetch('/api/scan-progress', { cache: 'no-store' });
+        if (!res.ok || finished || cancelled) return;
+        const p = await res.json();
+        if (finished || cancelled) return;
+        if (p.workspace && (!label || label.includes('資料夾'))) {
+          el.scanProgressTitle.textContent = `正在載入：${p.workspace}`;
+        }
+        const total = Number(p.total) || 0;
+        const done = Number(p.done) || 0;
+        lastTotal = total;
+
+        if (p.phase === 'scanning' && total > 0) {
+          const ratio = Math.max(0, Math.min(1, done / total));
+          const pct = Math.min(99, Math.round(ratio * 100));
+          const filled = Math.min(SCAN_BLOCK_COUNT - 1, Math.floor(ratio * SCAN_BLOCK_COUNT));
+          el.scanProgressPct.textContent = `${pct}%`;
+          el.scanProgressDetail.textContent = `已掃描 ${done.toLocaleString()} / ${total.toLocaleString()} 個檔案`;
+          el.scanProgressHint.textContent = '讀取中...';
+          paintScanBlocks(filled, filled);
+        } else {
+          // Listing phase: smooth stepping green block animation + live file count
+          const filesSeen = Number(p.files_seen) || 0;
+          const stepFill = Math.min(SCAN_BLOCK_COUNT - 2, animTick % (SCAN_BLOCK_COUNT - 1));
+          el.scanProgressPct.textContent = total > 0 ? `${Math.min(30, 5 + animTick)}%` : '...';
+          el.scanProgressDetail.textContent = filesSeen > 0
+            ? `已清點 ${filesSeen.toLocaleString()} 個檔案（發現 ${total.toLocaleString()} 個媒體）...`
+            : '正在清點資料夾中的檔案...';
+          el.scanProgressHint.textContent = '清點中';
+          paintScanBlocks(stepFill, stepFill);
+        }
+      } catch {
+        // Ignore transient poll errors while scanning
+      }
+    };
+
+    pollTimer = setInterval(pollOnce, 100);
+    try {
+      const result = await taskFn(controller.signal);
+      if (cancelled || (result && result.cancelled)) {
+        const err = new Error('已停止載入資料夾');
+        err.isCancelled = true;
+        throw err;
+      }
+      finished = true;
+      activeScanCancelFn = null;
+      if (showDelayTimer) clearTimeout(showDelayTimer);
+      clearInterval(pollTimer);
+      if (shown) {
+        paintScanBlocks(SCAN_BLOCK_COUNT, -1);
+        el.scanProgressPct.textContent = '100%';
+        if (lastTotal > 0) {
+          el.scanProgressDetail.textContent = `已完成 ${lastTotal.toLocaleString()} 個檔案`;
+        } else {
+          el.scanProgressDetail.textContent = '載入完成！';
+        }
+        el.scanProgressHint.textContent = '完成';
+        el.btnCancelScan.disabled = true;
+        const elapsed = performance.now() - shownAt;
+        const holdMs = Math.max(180, 320 - elapsed);
+        await new Promise(r => setTimeout(r, holdMs));
+        closeOverlay();
+      }
+      return result;
+    } catch (err) {
+      finished = true;
+      activeScanCancelFn = null;
+      if (showDelayTimer) clearTimeout(showDelayTimer);
+      clearInterval(pollTimer);
+      if (shown) closeOverlay();
+      if (cancelled || err?.name === 'AbortError' || err?.isCancelled) {
+        const ce = new Error('已停止載入資料夾');
+        ce.isCancelled = true;
+        throw ce;
+      }
+      throw err;
+    }
   }
 
   function escapeHtml(str) {
@@ -4020,14 +4323,20 @@
   async function selectWorkspace(folderPath) {
     const clean = (folderPath || '').trim();
     if (!clean) return;
+    const folderLabel = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
     try {
-      const res = await fetch('/api/workspace/select', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: clean }),
+      const data = await withScanProgress(`正在載入：${folderLabel}`, true, async (signal) => {
+        const res = await fetch('/api/workspace/select', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: clean }),
+          signal,
+        });
+        const parsed = await res.json();
+        if (parsed.cancelled) return parsed;
+        if (!parsed.ok) throw new Error(parsed.error || '無法開啟資料夾');
+        return parsed;
       });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || '無法開啟資料夾');
 
       state.activeWorkspace = data.workspace;
       state.workspaces = data.workspaces || [];
@@ -4049,7 +4358,11 @@
       closeWorkspaceModal();
       showToast(`已切換工作區：${state.activeWorkspace.name}`);
     } catch (err) {
-      showToast(`開啟失敗：${err.message}`);
+      if (err?.isCancelled) {
+        showToast('已停止載入資料夾');
+      } else {
+        showToast(`開啟失敗：${err.message}`);
+      }
     }
   }
 
@@ -5280,25 +5593,18 @@
       confirmText: `確認移到${trashName}`,
       danger: true,
       onConfirm: async () => {
-        if (source === 'video') {
-          el.mainPlayer.pause();
-          el.mainPlayer.removeAttribute('src');
-          el.mainPlayer.load();
-        }
-        const res = await fetch('/api/item/trash', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.id }),
-        });
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || `移到${trashName}失敗`);
-        syncLibraryData(data.library);
+        const origIdx = state.videos.findIndex(x => x.id === item.id);
+        const removedItem = origIdx >= 0 ? state.videos[origIdx] : item;
+        const trashedName = item.filename;
 
+        // 1. Immediately close confirm modal & release video/reader handles so Windows unlocks the file
+        closeFileActionModal();
+        previewEngine.stop();
         if (source === 'video') {
           closePlayerModal();
         } else if (item.media_type === 'photo') {
-          const removedIdx = state.readerPages.findIndex(p => p.photoItemId === item.id);
-          if (removedIdx >= 0) state.readerPages.splice(removedIdx, 1);
+          const removedPageIdx = state.readerPages.findIndex(p => p.photoItemId === item.id);
+          if (removedPageIdx >= 0) state.readerPages.splice(removedPageIdx, 1);
           if (state.readerPages.length === 0) {
             closeReaderModal();
           } else {
@@ -5308,22 +5614,61 @@
         } else {
           closeReaderModal();
         }
-        showToast(`已將「${data.trashed_name}」移到${trashName}`);
+
+        // 2. Optimistically remove card from list right away (0ms UI latency)
+        if (origIdx >= 0) {
+          state.videos.splice(origIdx, 1);
+          renderFolderTree();
+          renderMediaTypeBar();
+          renderYearFilter();
+          renderTagBar();
+          renderLibrary();
+        }
+
+        // 3. Move to system Recycle Bin on server (~15-30ms via native Windows API)
+        try {
+          const res = await fetch('/api/item/trash', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id }),
+          });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || `移到${trashName}失敗`);
+          showToast(`已將「${data.trashed_name || trashedName}」移到${trashName}`);
+        } catch (err) {
+          // Rollback if OS refused to delete (e.g., file locked by another app)
+          if (origIdx >= 0 && !state.videos.some(x => x.id === removedItem.id)) {
+            state.videos.splice(Math.min(origIdx, state.videos.length), 0, removedItem);
+            renderFolderTree();
+            renderMediaTypeBar();
+            renderYearFilter();
+            renderTagBar();
+            renderLibrary();
+          }
+          showToast(`移到${trashName}失敗：${err.message}`);
+        }
         return false;
       },
     });
   }
 
-  async function bootApp() {
+  async function bootApp(showImmediate = false) {
     try {
-      const res = await fetch('/api/library');
-      const data = await res.json();
+      const data = await withScanProgress('正在掃描資料夾...', showImmediate, async (signal) => {
+        const res = await fetch('/api/library', { signal });
+        return await res.json();
+      });
       syncLibraryData(data);
       if (data.needs_workspace || !state.activeWorkspace) {
         openWorkspaceModal(true);
       }
-    } catch {
-      el.libraryRoot.innerHTML = `<div class="empty-state" style="padding-top:28px;"><h2>無法連線到 Shrink 本機引擎</h2><p>請確認終端機視窗仍在執行中。</p></div>`;
+    } catch (err) {
+      if (err?.isCancelled) {
+        showToast('已停止載入，可改選其他資料夾');
+        if (!state.activeWorkspace) openWorkspaceModal(false);
+      } else {
+        el.libraryRoot.innerHTML = `<div class="empty-state" style="padding-top:28px;"><h2>無法連線到 Shrink 本機引擎</h2><p>請確認終端機視窗仍在執行中。</p></div>`;
+      }
     }
   }
 
@@ -5353,13 +5698,18 @@
   async function updateWorkspaceToggle(key, nextVal, checkboxEl, onMsg, offMsg) {
     if (!state.activeWorkspace) return;
     try {
-      const res = await fetch('/api/workspace/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ [key]: nextVal }),
+      const data = await withScanProgress(`正在更新：${state.activeWorkspace.name}`, true, async (signal) => {
+        const res = await fetch('/api/workspace/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [key]: nextVal }),
+          signal,
+        });
+        const parsed = await res.json();
+        if (parsed.cancelled) return parsed;
+        if (!parsed.ok) throw new Error(parsed.error || '更新設定失敗');
+        return parsed;
       });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || '更新設定失敗');
       state.wsSettings = data.settings || { ...state.wsSettings, [key]: nextVal };
       state.videos = data.videos || [];
       state.mediaTypeFilter = 'all';
@@ -5371,7 +5721,8 @@
       showToast(nextVal ? onMsg : offMsg);
     } catch (err) {
       checkboxEl.checked = !nextVal;
-      showToast(`設定失敗：${err.message}`);
+      if (err?.isCancelled) showToast('已停止載入資料夾');
+      else showToast(`設定失敗：${err.message}`);
     }
   }
 
@@ -5528,7 +5879,7 @@
   el.newTagGroupInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAddTagGroup(); } });
 
   el.brandReset.onclick = resetFilters;
-  el.btnRescanSide.onclick = async () => { await bootApp(); showToast('已重新掃描資料夾'); };
+  el.btnRescanSide.onclick = async () => { await bootApp(true); showToast('已重新掃描資料夾'); };
 
   el.btnOpenWorkspaceModal.onclick = () => openWorkspaceModal(false);
   el.btnCloseWsModal.onclick = closeWorkspaceModal;

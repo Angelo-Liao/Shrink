@@ -114,6 +114,8 @@ Shrink/
 | :--- | :--- | :--- |
 | `GET` | `/` | 回傳 `index.html` |
 | `GET` | `/api/library` | 回傳 `{ ok, needs_workspace, workspace, workspaces, settings, tag_groups, videos }` |
+| `GET` | `/api/scan-progress` | 即時回傳目前掃描進度 `{ active, phase, workspace, done, total, files_seen }` |
+| `POST` | `/api/scan-cancel` | 立即設定中止旗標並停止目前大型資料夾掃描（約 25ms 回應） |
 | `POST` | `/api/workspace/select` | 切換至 `{ path }` 並寫入 `shrink_config.json`，回傳最新掃描結果 |
 | `POST` | `/api/workspace/pick` | 呼叫系統原生資料夾選擇視窗（macOS `osascript` / Windows PowerShell） |
 | `POST` | `/api/workspace/remove` | 從歷史清單移除 `{ path }`（絕不刪除硬碟檔案） |
@@ -126,7 +128,7 @@ Shrink/
 | `POST` | `/api/item/reveal` | 在系統檔案總管中顯示並選取項目 `{ id }`（macOS `open -R` / Windows `explorer /select,`） |
 | `POST` | `/api/item/rename` | 修改實際檔名／資料夾名 `{ id, new_stem }`（鎖定副檔名並自動遷移 `metadata.json`） |
 | `POST` | `/api/item/reset` | 清除項目 `{ id }` 的自訂標題／日期／標籤／備註／封面（不動原檔，並標記 `_reset` 防回溯誤復原） |
-| `POST` | `/api/item/trash` | 安全移至系統垃圾桶／資源回收筒 `{ id }`（macOS Finder / Windows Recycle Bin，絕不永久刪除） |
+| `POST` | `/api/item/trash` | 安全移至系統垃圾桶／資源回收筒 `{ id }`（macOS Finder / Windows 原生 `SHFileOperationW` `FOF_ALLOWUNDO`，絕不永久刪除；前端樂觀移除不重掃） |
 | `GET/HEAD` | `/media/<rel_path>` | 串流原始影片、原圖與字型檔；**支援 HTTP `Range` (`206`)**、路徑穿越防護與 macOS NFC/NFD 容錯 |
 | `GET/HEAD` | `/thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 輕量圖片縮圖（`immutable` 長效快取；支援 `PIL` / `sips` / WinShell） |
 | `GET/HEAD` | `/video-thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 影片封面抽幀縮圖（~20KB JPEG，自動跳過全黑片頭；支援 `cv2` / `ffmpeg` / WinShell） |
@@ -148,7 +150,7 @@ Shrink/
   - 縮圖右下角支援顯示實際格式（照片替換為 `JPG/PNG`，影片顯示於片長左側如 `MP4 · 04:32`）；縮圖右上角有懸停浮現的小巧「編輯」按鈕。
   - 影片懸停預覽固定為 `4×5 秒精華預覽`（已移除多餘下拉選單）；左側資料夾樹無子資料夾項目不保留空白箭頭縮排，圖示貼左對齊。
   - 清單模式卡片滿版延伸抵至右緣；網格模式下再點一次「網格圖示鈕」可一鍵切換「固定比例」與「動態比例（依照片／影片原始長寬呈現）」。
-- **安全檔案管理（`v0.9.0`）**：影片與閱讀器編輯欄底部皆整合「在 Finder／檔案總管顯示」、「鎖定副檔名修改實際檔名（同步遷移 `metadata.json`）」、「重置自訂資訊」與「安全移到系統垃圾桶／資源回收筒（附二次確認，絕不永久刪除）」。
+- **安全檔案管理（`v0.9.0`）**：影片與閱讀器編輯欄底部皆整合「在 Finder／檔案總管顯示」、「鎖定副檔名修改實際檔名（同步遷移 `metadata.json`）」、「重置自訂資訊」與「安全移到系統垃圾桶／資源回收筒（附二次確認，絕不永久刪除；刪除後立即關閉視窗並樂觀更新列表，無須等待重掃）」；匯入／重掃大型資料夾附 20 格像素綠色進度條與「停止載入」（`Esc`）一鍵中止。
 - **設定開關對齊**：Toggle 滑塊已精準上下左右四邊等距 3px 置中。
 
 ### 媒體瀏覽、排序與效能決策

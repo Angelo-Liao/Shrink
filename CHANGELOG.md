@@ -11,6 +11,11 @@
 - 播放器與閱讀器資訊列加入格式標籤（如 `MP4`、`JPG`），閱讀器編輯區顯示拍攝時間與來源（照片 EXIF／影片內嵌／檔案時間）。
 - 修正網格縮圖載入後誤把照片原始解析度覆寫成 560px 縮圖尺寸的問題。
 
+### 像素綠色進度條、一鍵停止載入與秒刪體驗
+- **20 格像素方塊綠色進度條（`GET /api/scan-progress`）**：匯入或重掃大型資料夾時顯示像素方塊進度條（黑色方塊逐步亮綠填滿），即時回報已清點檔案數、媒體數與掃描進度百分比。
+- **一鍵立刻停止載入（`POST /api/scan-cancel`）**：進度條視窗加入「停止載入」按鈕（亦可按 `Esc` 觸發），誤點數十萬檔案的資料夾時可立即中止走訪並避免誤記進上次工作區設定。
+- **Windows 秒刪進資源回收筒**：改用 Windows 原生 `shell32.SHFileOperationW`（`FOF_ALLOWUNDO`）取代啟動 PowerShell 子程序；前端點確認後立即關閉彈窗並樂觀移除卡片（不再觸發全庫重掃），實測移至資源回收筒約 0.25 秒完成且失敗自動復原。
+
 ### Windows 與超大型影片庫百倍效能大升級
 - **網格徹底移除原始 `<video>` 封面，改採後端靜態縮圖（`GET /video-thumb/<rel_path>`）**：無封面影片改由後端自動抽取約 20KB、560px 清晰封面圖（自動跳過全黑片頭）並永久快取於本機高速 SSD，徹底解決大量影片同時佔用瀏覽器連線、外接硬碟磁頭與顯卡解碼器導致播放「一格一格跳動」的問題。
 - **跨平台高速縮圖引擎與本機 SSD 快取**：Windows 新增 Pillow (`PIL`) 圖片／CBZ 縮圖與 OpenCV-FFmpeg／`ffmpeg`／Windows 內建 `IShellItemImageFactory` 影片縮圖支援（仍維持零強制外部套件相依）；在 Windows 或從外接碟執行時，可拋棄式縮圖快取自動存放於本機 SSD（Windows `%LOCALAPPDATA%\Shrink\thumb_cache`、macOS `~/Library/Caches/Shrink/thumb_cache`），不再消耗隨身碟壽命與速度，同時保留 `shrink_config.json` 與 `metadata.json` 在 Shrink 目錄內可攜帶。

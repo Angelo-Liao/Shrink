@@ -898,18 +898,22 @@ def _resolve_fast_thumb_cache_dir(app_dir: Path) -> Path:
     return app_dir / ".thumb_cache"
 
 
-def _scandir_walk(root: Path):
+def _scandir_walk(root: Path, cancel_event: threading.Event | None = None):
     """Fast recursive os.scandir walker yielding (folder_path, dir_names, file_entries_with_stat).
     On Windows, DirEntry.stat() reuses FindFirstFile/FindNextFile metadata with ZERO extra syscalls.
     """
     stack: list[Path] = [root]
     while stack:
+        if cancel_event is not None and cancel_event.is_set():
+            return
         folder = stack.pop()
         subdirs: list[Path] = []
         file_entries: list[tuple[Path, str, os.stat_result]] = []
         try:
             with os.scandir(folder) as it:
                 for entry in it:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
                     name = entry.name
                     if name.startswith(".") or name.startswith("._"):
                         continue
@@ -1069,34 +1073,59 @@ def move_to_system_trash(target: Path) -> None:
         return
 
     if sys.platform == "win32":
-        method = "DeleteDirectory" if target.is_dir() else "DeleteFile"
-        ps_script = (
-            "Add-Type -AssemblyName Microsoft.VisualBasic; "
-            f"[Microsoft.VisualBasic.FileIO.FileSystem]::{method}("
-            "$env:SHRINK_TRASH_TARGET, "
-            "[Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, "
-            "[Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)"
-        )
-        env = os.environ.copy()
-        env["SHRINK_TRASH_TARGET"] = str(target)
-        try:
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_script],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                env=env,
-                timeout=30,
-            )
-        except FileNotFoundError as exc:
-            raise RuntimeError("找不到 PowerShell，無法移至資源回收筒") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("移至資源回收筒逾時，請再試一次") from exc
+        import ctypes
+        from ctypes import wintypes
 
-        if proc.returncode != 0:
-            err = (proc.stderr or "").strip()
-            raise RuntimeError(err or "無法移至 Windows 資源回收筒")
-        return
+        class _SHFILEOPSTRUCTW(ctypes.Structure):
+            if ctypes.sizeof(ctypes.c_void_p) == 4:
+                _pack_ = 1
+            _fields_ = [
+                ("hwnd", wintypes.HWND),
+                ("wFunc", wintypes.UINT),
+                ("pFrom", wintypes.LPCWSTR),
+                ("pTo", wintypes.LPCWSTR),
+                ("fFlags", wintypes.WORD),
+                ("fAnyOperationsAborted", wintypes.BOOL),
+                ("hNameMappings", ctypes.c_void_p),
+                ("lpszProgressTitle", wintypes.LPCWSTR),
+            ]
+
+        FO_DELETE = 3
+        FOF_SILENT = 0x0004
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOERRORUI = 0x0400
+
+        sh_file_op = ctypes.windll.shell32.SHFileOperationW
+        sh_file_op.argtypes = [ctypes.POINTER(_SHFILEOPSTRUCTW)]
+        sh_file_op.restype = ctypes.c_int
+
+        abs_target = os.path.abspath(str(target))
+        p_from = ctypes.create_unicode_buffer(abs_target + "\0\0")
+        last_err = 0
+
+        # Retry briefly in case the HTTP streaming thread is still closing the file handle
+        for attempt in range(8):
+            op = _SHFILEOPSTRUCTW()
+            op.hwnd = None
+            op.wFunc = FO_DELETE
+            op.pFrom = ctypes.cast(p_from, wintypes.LPCWSTR)
+            op.pTo = None
+            op.fFlags = FOF_ALLOWUNDO | FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI
+            op.fAnyOperationsAborted = False
+            op.hNameMappings = None
+            op.lpszProgressTitle = None
+
+            res = sh_file_op(ctypes.byref(op))
+            if res == 0 and not op.fAnyOperationsAborted:
+                return
+            last_err = res
+            if not target.exists():
+                return
+            if attempt < 7:
+                time.sleep(0.12)
+
+        raise RuntimeError(f"無法移至 Windows 資源回收筒（檔案可能正被其他程式佔用，錯誤碼 {last_err}）")
 
     if shutil.which("gio"):
         proc = subprocess.run(["gio", "trash", str(target)], capture_output=True, text=True, timeout=30)
@@ -1131,6 +1160,15 @@ class LibraryStore:
         self._thumb_inflight: dict[str, threading.Lock] = {}
         self._thumb_inflight_guard = threading.Lock()
         self._media_priority_until = 0.0
+        self._scan_progress: dict[str, Any] = {
+            "active": False,
+            "phase": "idle",
+            "workspace": "",
+            "done": 0,
+            "total": 0,
+            "files_seen": 0,
+        }
+        self._scan_cancel_event = threading.Event()
 
         if initial_dir is not None:
             self.select_workspace(str(initial_dir))
@@ -1227,6 +1265,10 @@ class LibraryStore:
             "last_opened": datetime.datetime.now().isoformat(timespec="seconds"),
         }
 
+        payload = self.scan_library(override_root=resolved)
+        if payload.get("cancelled"):
+            return payload
+
         with self._lock:
             cfg = self._load_config_unlocked()
             others = [w for w in cfg["workspaces"] if w.get("path") != ws_str]
@@ -1234,8 +1276,8 @@ class LibraryStore:
             cfg["last_workspace"] = ws_str
             self._save_config_unlocked(cfg)
             self.active_workspace = resolved
+            payload["workspaces"] = cfg["workspaces"]
 
-        payload = self.scan_library()
         payload["ok"] = True
         return payload
 
@@ -1404,6 +1446,14 @@ class LibraryStore:
                 self._save_metadata_unlocked(self._meta_cache)
             except OSError:
                 pass
+
+    def get_scan_progress(self) -> dict[str, Any]:
+        return dict(self._scan_progress)
+
+    def cancel_scan(self) -> None:
+        self._scan_cancel_event.set()
+        self._scan_progress["active"] = False
+        self._scan_progress["phase"] = "cancelled"
 
     def note_media_activity(self) -> None:
         """Signal that a user video stream/seek is active so background thumbs yield HDD I/O."""
@@ -1868,11 +1918,11 @@ class LibraryStore:
                 merged[k] = v
         return merged
 
-    def scan_library(self) -> dict[str, Any]:
+    def scan_library(self, override_root: Path | None = None) -> dict[str, Any]:
         with self._lock:
             cfg = self._load_config_unlocked()
             meta = self._load_metadata_unlocked()
-            active_ws = self.active_workspace
+            active_ws = override_root if override_root is not None else self.active_workspace
 
         workspaces_list = cfg.get("workspaces", [])
         tag_groups = meta.get("tag_groups", DEFAULT_TAG_GROUPS)
@@ -1904,268 +1954,481 @@ class LibraryStore:
 
         items: list[dict[str, Any]] = []
 
-        for folder, _dirnames, file_entries in _scandir_walk(video_root):
-            is_root = folder == video_root
+        self._scan_cancel_event.clear()
+        self._scan_progress = {
+            "active": True,
+            "phase": "listing",
+            "workspace": _workspace_name(video_root),
+            "done": 0,
+            "total": 0,
+            "files_seen": 0,
+        }
+        cancelled = False
+        total_items_est = 0
+        try:
+            folder_batches: list[tuple[Path, list[tuple[Path, str, os.stat_result]]]] = []
+            files_seen = 0
+            for folder, _dirnames, file_entries in _scandir_walk(video_root, self._scan_cancel_event):
+                if self._scan_cancel_event.is_set():
+                    cancelled = True
+                    break
+                if not file_entries:
+                    continue
+                files_seen += len(file_entries)
+                folder_batches.append((folder, file_entries))
+                for p, _name, _st in file_entries:
+                    ext = p.suffix.lower()
+                    if ext in VIDEO_EXTS or (enable_images and ext in IMAGE_EXTS) or (enable_cbz and ext in CBZ_EXTS):
+                        total_items_est += 1
+                self._scan_progress["total"] = total_items_est
+                self._scan_progress["files_seen"] = files_seen
 
-            stat_map: dict[Path, os.stat_result] = {p: st for p, _name, st in file_entries}
-            visible_files = [p for p, _name, _st in file_entries]
-            video_files = sorted(
-                [p for p in visible_files if p.suffix.lower() in VIDEO_EXTS],
-                key=lambda p: _natural_sort_key(p.name),
-            )
-            image_files = sorted(
-                [p for p in visible_files if p.suffix.lower() in IMAGE_EXTS],
-                key=lambda p: _natural_sort_key(p.name),
-            )
-            cbz_files = sorted(
-                [p for p in visible_files if p.suffix.lower() in CBZ_EXTS],
-                key=lambda p: _natural_sort_key(p.name),
-            )
-            subtitle_files = sorted(
-                [p for p in visible_files if p.suffix.lower() in SUBTITLE_EXTS],
-                key=lambda p: p.name.lower(),
-            )
-            if not video_files and (not enable_images or not image_files) and (not enable_cbz or not cbz_files):
-                continue
+            if cancelled or self._scan_cancel_event.is_set():
+                return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
 
-            # Discover font files in same folder or Fonts/ subfolder (only if folder has videos & subtitles)
-            folder_fonts: list[dict[str, str]] = []
-            if video_files and subtitle_files:
-                font_candidates: list[Path] = [
-                    p for p in visible_files if p.suffix.lower() in FONT_EXTS
-                ]
-                for sub_name in ("Fonts", "fonts", "Font", "font"):
-                    fdir = folder / sub_name
-                    if fdir.exists() and fdir.is_dir():
-                        try:
-                            for fp in sorted(fdir.iterdir(), key=lambda x: x.name.lower()):
-                                if fp.is_file() and not fp.name.startswith(".") and not fp.name.startswith("._") and fp.suffix.lower() in FONT_EXTS:
-                                    font_candidates.append(fp)
-                        except OSError:
-                            pass
-                for fp in font_candidates:
-                    try:
-                        fst = stat_map.get(fp) or fp.stat()
-                        frel = self._rel_posix(video_root, fp)
-                        folder_fonts.append({
-                            "name": fp.stem,
-                            "filename": fp.name,
-                            "url": self._media_url(ws_token, frel, fst.st_mtime),
-                        })
-                    except OSError:
-                        continue
+            self._scan_progress["phase"] = "scanning"
+            self._scan_progress["total"] = total_items_est
+            done_count = 0
 
-            used_cover_paths: set[Path] = set()
+            for folder, file_entries in folder_batches:
+                if self._scan_cancel_event.is_set():
+                    return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                is_root = folder == video_root
 
-            for vf in video_files:
-                stat = stat_map.get(vf)
-                if stat is None:
-                    try:
-                        stat = vf.stat()
-                    except OSError:
-                        continue
-
-                rel_id = self._rel_posix(video_root, vf)
-                file_date = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
-                cache_key = (str(vf), stat.st_mtime, stat.st_size)
-                cached_vinfo = self._video_info_cache.get(cache_key)
-                if cached_vinfo is None:
-                    cached_vinfo = extract_video_fast_info(vf, stat)
-                    self._video_info_cache[cache_key] = cached_vinfo
-                recorded_at, recorded_source, mp4_dur, mp4_w, mp4_h = cached_vinfo
-                recorded_date = recorded_at[:10]
-
-                entry_meta = self._resolve_entry_meta(
-                    videos_meta, fallback_index, rel_id, "video", vf.name, stat.st_size
+                stat_map: dict[Path, os.stat_result] = {p: st for p, _name, st in file_entries}
+                visible_files = [p for p, _name, _st in file_entries]
+                video_files = sorted(
+                    [p for p in visible_files if p.suffix.lower() in VIDEO_EXTS],
+                    key=lambda p: _natural_sort_key(p.name),
                 )
-
-                cover_path: Path | None = None
-                saved_cover = entry_meta.get("cover")
-                if isinstance(saved_cover, str) and saved_cover:
-                    candidate = (video_root / saved_cover).resolve()
-                    if candidate.exists() and candidate.is_file():
-                        try:
-                            candidate.relative_to(video_root)
-                            cover_path = candidate
-                        except ValueError:
-                            cover_path = None
-
-                if cover_path is None:
-                    if is_root:
-                        for img in image_files:
-                            if img.stem.lower() == vf.stem.lower():
-                                cover_path = img
-                                break
-                    else:
-                        if len(video_files) == 1:
-                            cover_path = self._pick_folder_cover(image_files, vf.stem)
-                        else:
-                            same_name = [
-                                img for img in image_files if img.stem.lower() == vf.stem.lower()
-                            ]
-                            if same_name:
-                                cover_path = same_name[0]
-                            elif len(image_files) == 1:
-                                cover_path = image_files[0]
-
-                if cover_path is not None:
-                    used_cover_paths.add(cover_path.resolve())
-
-                default_title = (
-                    folder.name if (not is_root and len(video_files) == 1) else vf.stem
+                image_files = sorted(
+                    [p for p in visible_files if p.suffix.lower() in IMAGE_EXTS],
+                    key=lambda p: _natural_sort_key(p.name),
                 )
-                title = (
-                    entry_meta.get("title")
-                    if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
-                    else default_title
+                cbz_files = sorted(
+                    [p for p in visible_files if p.suffix.lower() in CBZ_EXTS],
+                    key=lambda p: _natural_sort_key(p.name),
                 )
-                custom_date = entry_meta.get("custom_date")
-                display_date = (
-                    custom_date
-                    if isinstance(custom_date, str) and custom_date.strip()
-                    else file_date
+                subtitle_files = sorted(
+                    [p for p in visible_files if p.suffix.lower() in SUBTITLE_EXTS],
+                    key=lambda p: p.name.lower(),
                 )
-                tags = entry_meta.get("tags", [])
-                if not isinstance(tags, list):
-                    tags = []
-                tags = [str(t).strip() for t in tags if str(t).strip()]
+                if not video_files and (not enable_images or not image_files) and (not enable_cbz or not cbz_files):
+                    continue
 
-                duration = entry_meta.get("duration")
-                if not isinstance(duration, (int, float)) or duration <= 0:
-                    duration = mp4_dur
-
-                width = entry_meta.get("width")
-                height = entry_meta.get("height")
-                if not isinstance(width, int) or width <= 0:
-                    width = mp4_w
-                if not isinstance(height, int) or height <= 0:
-                    height = mp4_h
-
-                cover_url = None
-                thumb_url = None
-                if cover_path is not None:
-                    try:
-                        cov_st = stat_map.get(cover_path) or cover_path.stat()
-                        cover_rel = self._rel_posix(video_root, cover_path)
-                        cover_url = self._media_url(ws_token, cover_rel, cov_st.st_mtime)
-                        thumb_url = self._thumb_url(ws_token, cover_rel, cov_st.st_mtime)
-                    except OSError:
-                        cover_url = None
-                        thumb_url = None
-                elif HAS_VIDEO_THUMB_ENGINE:
-                    thumb_url = self._video_thumb_url(ws_token, rel_id, stat.st_mtime, stat.st_size)
-
-                matched_subs: list[dict[str, str]] = []
-                if subtitle_files:
-                    v_stem_l = vf.stem.lower()
-                    v_prefix_l = v_stem_l + "."
-                    for sf in subtitle_files:
-                        s_stem_l = sf.stem.lower()
-                        if s_stem_l == v_stem_l or s_stem_l.startswith(v_prefix_l):
+                # Discover font files in same folder or Fonts/ subfolder (only if folder has videos & subtitles)
+                folder_fonts: list[dict[str, str]] = []
+                if video_files and subtitle_files:
+                    font_candidates: list[Path] = [
+                        p for p in visible_files if p.suffix.lower() in FONT_EXTS
+                    ]
+                    for sub_name in ("Fonts", "fonts", "Font", "font"):
+                        fdir = folder / sub_name
+                        if fdir.exists() and fdir.is_dir():
                             try:
-                                sst = stat_map.get(sf) or sf.stat()
-                                srel = self._rel_posix(video_root, sf)
-                                suffix_lbl = sf.stem[len(vf.stem) + 1:] if len(sf.stem) > len(vf.stem) else ""
-                                matched_subs.append({
-                                    "label": suffix_lbl or sf.suffix.lstrip(".").upper(),
-                                    "filename": sf.name,
-                                    "format": sf.suffix.lstrip(".").lower(),
-                                    "url": self._subtitle_url(ws_token, srel, sst.st_mtime),
-                                })
+                                for fp in sorted(fdir.iterdir(), key=lambda x: x.name.lower()):
+                                    if fp.is_file() and not fp.name.startswith(".") and not fp.name.startswith("._") and fp.suffix.lower() in FONT_EXTS:
+                                        font_candidates.append(fp)
                             except OSError:
-                                continue
+                                pass
+                    for fp in font_candidates:
+                        try:
+                            fst = stat_map.get(fp) or fp.stat()
+                            frel = self._rel_posix(video_root, fp)
+                            folder_fonts.append({
+                                "name": fp.stem,
+                                "filename": fp.name,
+                                "url": self._media_url(ws_token, frel, fst.st_mtime),
+                            })
+                        except OSError:
+                            continue
 
-                items.append(
-                    {
-                        "id": rel_id,
-                        "media_type": "video",
-                        "title": title,
-                        "default_title": default_title,
-                        "filename": vf.name,
-                        "folder": "" if is_root else self._rel_posix(video_root, folder),
-                        "video_url": self._media_url(ws_token, rel_id),
-                        "cover_url": cover_url,
-                        "thumb_url": thumb_url,
-                        "has_cover": cover_url is not None,
-                        "subtitles": matched_subs,
-                        "fonts": folder_fonts if matched_subs else [],
-                        "date": display_date,
-                        "file_date": file_date,
-                        "has_custom_date": bool(isinstance(custom_date, str) and custom_date.strip()),
-                        "recorded_at": recorded_at,
-                        "recorded_date": recorded_date,
-                        "recorded_source": recorded_source,
-                        "size_bytes": stat.st_size,
-                        "duration": duration,
-                        "width": width,
-                        "height": height,
-                        "tags": tags,
-                        "description": str(entry_meta.get("description", "")),
-                    }
-                )
+                used_cover_paths: set[Path] = set()
 
-            if enable_images and image_files:
-                remaining_images = [
-                    img for img in image_files if img.resolve() not in used_cover_paths
-                ]
-                if not is_root and group_image_folders and remaining_images:
-                    rel_folder = self._rel_posix(video_root, folder)
-                    comic_id = f"comic:{rel_folder}"
+                for vf in video_files:
+                    if self._scan_cancel_event.is_set():
+                        return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                    done_count += 1
+                    self._scan_progress["done"] = done_count
+                    stat = stat_map.get(vf)
+                    if stat is None:
+                        try:
+                            stat = vf.stat()
+                        except OSError:
+                            continue
+
+                    rel_id = self._rel_posix(video_root, vf)
+                    file_date = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
+                    cache_key = (str(vf), stat.st_mtime, stat.st_size)
+                    cached_vinfo = self._video_info_cache.get(cache_key)
+                    if cached_vinfo is None:
+                        cached_vinfo = extract_video_fast_info(vf, stat)
+                        self._video_info_cache[cache_key] = cached_vinfo
+                    recorded_at, recorded_source, mp4_dur, mp4_w, mp4_h = cached_vinfo
+                    recorded_date = recorded_at[:10]
+
                     entry_meta = self._resolve_entry_meta(
-                        videos_meta, fallback_index, comic_id, "comic", folder.name
+                        videos_meta, fallback_index, rel_id, "video", vf.name, stat.st_size
                     )
 
-                    pages: list[dict[str, str]] = []
-                    total_bytes = 0
-                    latest_mtime = 0.0
-                    for img in remaining_images:
-                        st = stat_map.get(img)
+                    cover_path: Path | None = None
+                    saved_cover = entry_meta.get("cover")
+                    if isinstance(saved_cover, str) and saved_cover:
+                        candidate = (video_root / saved_cover).resolve()
+                        if candidate.exists() and candidate.is_file():
+                            try:
+                                candidate.relative_to(video_root)
+                                cover_path = candidate
+                            except ValueError:
+                                cover_path = None
+
+                    if cover_path is None:
+                        if is_root:
+                            for img in image_files:
+                                if img.stem.lower() == vf.stem.lower():
+                                    cover_path = img
+                                    break
+                        else:
+                            if len(video_files) == 1:
+                                cover_path = self._pick_folder_cover(image_files, vf.stem)
+                            else:
+                                same_name = [
+                                    img for img in image_files if img.stem.lower() == vf.stem.lower()
+                                ]
+                                if same_name:
+                                    cover_path = same_name[0]
+                                elif len(image_files) == 1:
+                                    cover_path = image_files[0]
+
+                    if cover_path is not None:
+                        used_cover_paths.add(cover_path.resolve())
+
+                    default_title = (
+                        folder.name if (not is_root and len(video_files) == 1) else vf.stem
+                    )
+                    title = (
+                        entry_meta.get("title")
+                        if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                        else default_title
+                    )
+                    custom_date = entry_meta.get("custom_date")
+                    display_date = (
+                        custom_date
+                        if isinstance(custom_date, str) and custom_date.strip()
+                        else file_date
+                    )
+                    tags = entry_meta.get("tags", [])
+                    if not isinstance(tags, list):
+                        tags = []
+                    tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                    duration = entry_meta.get("duration")
+                    if not isinstance(duration, (int, float)) or duration <= 0:
+                        duration = mp4_dur
+
+                    width = entry_meta.get("width")
+                    height = entry_meta.get("height")
+                    if not isinstance(width, int) or width <= 0:
+                        width = mp4_w
+                    if not isinstance(height, int) or height <= 0:
+                        height = mp4_h
+
+                    cover_url = None
+                    thumb_url = None
+                    if cover_path is not None:
+                        try:
+                            cov_st = stat_map.get(cover_path) or cover_path.stat()
+                            cover_rel = self._rel_posix(video_root, cover_path)
+                            cover_url = self._media_url(ws_token, cover_rel, cov_st.st_mtime)
+                            thumb_url = self._thumb_url(ws_token, cover_rel, cov_st.st_mtime)
+                        except OSError:
+                            cover_url = None
+                            thumb_url = None
+                    elif HAS_VIDEO_THUMB_ENGINE:
+                        thumb_url = self._video_thumb_url(ws_token, rel_id, stat.st_mtime, stat.st_size)
+
+                    matched_subs: list[dict[str, str]] = []
+                    if subtitle_files:
+                        v_stem_l = vf.stem.lower()
+                        v_prefix_l = v_stem_l + "."
+                        for sf in subtitle_files:
+                            s_stem_l = sf.stem.lower()
+                            if s_stem_l == v_stem_l or s_stem_l.startswith(v_prefix_l):
+                                try:
+                                    sst = stat_map.get(sf) or sf.stat()
+                                    srel = self._rel_posix(video_root, sf)
+                                    suffix_lbl = sf.stem[len(vf.stem) + 1:] if len(sf.stem) > len(vf.stem) else ""
+                                    matched_subs.append({
+                                        "label": suffix_lbl or sf.suffix.lstrip(".").upper(),
+                                        "filename": sf.name,
+                                        "format": sf.suffix.lstrip(".").lower(),
+                                        "url": self._subtitle_url(ws_token, srel, sst.st_mtime),
+                                    })
+                                except OSError:
+                                    continue
+
+                    items.append(
+                        {
+                            "id": rel_id,
+                            "media_type": "video",
+                            "title": title,
+                            "default_title": default_title,
+                            "filename": vf.name,
+                            "folder": "" if is_root else self._rel_posix(video_root, folder),
+                            "video_url": self._media_url(ws_token, rel_id),
+                            "cover_url": cover_url,
+                            "thumb_url": thumb_url,
+                            "has_cover": cover_url is not None,
+                            "subtitles": matched_subs,
+                            "fonts": folder_fonts if matched_subs else [],
+                            "date": display_date,
+                            "file_date": file_date,
+                            "has_custom_date": bool(isinstance(custom_date, str) and custom_date.strip()),
+                            "recorded_at": recorded_at,
+                            "recorded_date": recorded_date,
+                            "recorded_source": recorded_source,
+                            "size_bytes": stat.st_size,
+                            "duration": duration,
+                            "width": width,
+                            "height": height,
+                            "tags": tags,
+                            "description": str(entry_meta.get("description", "")),
+                        }
+                    )
+
+                if enable_images and image_files:
+                    remaining_images = [
+                        img for img in image_files if img.resolve() not in used_cover_paths
+                    ]
+                    skipped_covers = len(image_files) - len(remaining_images)
+                    if skipped_covers > 0:
+                        done_count += skipped_covers
+                        self._scan_progress["done"] = done_count
+                    if not is_root and group_image_folders and remaining_images:
+                        rel_folder = self._rel_posix(video_root, folder)
+                        comic_id = f"comic:{rel_folder}"
+                        entry_meta = self._resolve_entry_meta(
+                            videos_meta, fallback_index, comic_id, "comic", folder.name
+                        )
+
+                        pages: list[dict[str, str]] = []
+                        total_bytes = 0
+                        latest_mtime = 0.0
+                        for img in remaining_images:
+                            if self._scan_cancel_event.is_set():
+                                return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                            done_count += 1
+                            st = stat_map.get(img)
+                            if st is None:
+                                try:
+                                    st = img.stat()
+                                except OSError:
+                                    continue
+                            total_bytes += st.st_size
+                            if st.st_mtime > latest_mtime:
+                                latest_mtime = st.st_mtime
+                            rel_img = self._rel_posix(video_root, img)
+                            pages.append({
+                                "name": img.name,
+                                "rel": rel_img,
+                                "url": self._media_url(ws_token, rel_img, st.st_mtime),
+                            })
+                        self._scan_progress["done"] = done_count
+
+                        if pages:
+                            file_date = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d")
+                            recorded_at = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                            cover_img_path = remaining_images[0]
+                            saved_cover = entry_meta.get("cover")
+                            if isinstance(saved_cover, str) and saved_cover:
+                                cand = (video_root / saved_cover).resolve()
+                                if cand.exists() and cand.is_file():
+                                    try:
+                                        cand.relative_to(video_root)
+                                        cover_img_path = cand
+                                    except ValueError:
+                                        pass
+                            else:
+                                for img in remaining_images:
+                                    if img.stem.lower() in ("cover", "thumb", "folder"):
+                                        cover_img_path = img
+                                        break
+
+                            try:
+                                cov_st = stat_map.get(cover_img_path) or cover_img_path.stat()
+                                cov_rel = self._rel_posix(video_root, cover_img_path)
+                                cover_url = self._media_url(ws_token, cov_rel, cov_st.st_mtime)
+                                thumb_url = self._thumb_url(ws_token, cov_rel, cov_st.st_mtime)
+                                cov_w, cov_h = self._get_image_dims_cached(cover_img_path, cov_st)
+                            except OSError:
+                                cover_url = pages[0]["url"]
+                                thumb_url = pages[0]["url"]
+                                cov_w, cov_h = None, None
+
+                            default_title = folder.name
+                            title = (
+                                entry_meta.get("title")
+                                if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                                else default_title
+                            )
+                            custom_date = entry_meta.get("custom_date")
+                            display_date = (
+                                custom_date
+                                if isinstance(custom_date, str) and custom_date.strip()
+                                else file_date
+                            )
+                            tags = entry_meta.get("tags", [])
+                            if not isinstance(tags, list):
+                                tags = []
+                            tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                            items.append(
+                                {
+                                    "id": comic_id,
+                                    "media_type": "comic",
+                                    "title": title,
+                                    "default_title": default_title,
+                                    "filename": folder.name,
+                                    "folder": rel_folder,
+                                    "video_url": None,
+                                    "cover_url": cover_url,
+                                    "thumb_url": thumb_url,
+                                    "has_cover": True,
+                                    "page_count": len(pages),
+                                    "pages": pages,
+                                    "date": display_date,
+                                    "file_date": file_date,
+                                    "recorded_at": recorded_at,
+                                    "recorded_date": file_date,
+                                    "recorded_source": "file",
+                                    "size_bytes": total_bytes,
+                                    "duration": None,
+                                    "width": cov_w,
+                                    "height": cov_h,
+                                    "tags": tags,
+                                    "description": str(entry_meta.get("description", "")),
+                                }
+                            )
+                    elif remaining_images:
+                        rel_folder_str = "" if is_root else self._rel_posix(video_root, folder)
+                        for img in remaining_images:
+                            if self._scan_cancel_event.is_set():
+                                return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                            done_count += 1
+                            if done_count % 4 == 0 or done_count == total_items_est:
+                                self._scan_progress["done"] = done_count
+                            st = stat_map.get(img)
+                            if st is None:
+                                try:
+                                    st = img.stat()
+                                except OSError:
+                                    continue
+                            rel_img = self._rel_posix(video_root, img)
+                            photo_id = f"photo:{rel_img}"
+                            entry_meta = self._resolve_entry_meta(
+                                videos_meta, fallback_index, photo_id, "photo", img.name, st.st_size
+                            )
+                            file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                            img_url = self._media_url(ws_token, rel_img, st.st_mtime)
+                            thumb_url = self._thumb_url(ws_token, rel_img, st.st_mtime)
+                            img_w, img_h, exif_dt = self._get_image_info_cached(img, st)
+                            if exif_dt:
+                                recorded_at = exif_dt
+                                recorded_date = exif_dt[:10]
+                                recorded_source = "exif"
+                            else:
+                                ts = st.st_mtime
+                                birth = getattr(st, "st_birthtime", None)
+                                if isinstance(birth, (int, float)) and birth > 631152000:
+                                    ts = min(ts, birth)
+                                recorded_at = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+                                recorded_date = recorded_at[:10]
+                                recorded_source = "file"
+                            default_title = img.stem
+                            title = (
+                                entry_meta.get("title")
+                                if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
+                                else default_title
+                            )
+                            custom_date = entry_meta.get("custom_date")
+                            has_custom_date = bool(isinstance(custom_date, str) and custom_date.strip())
+                            display_date = custom_date if has_custom_date else file_date
+                            tags = entry_meta.get("tags", [])
+                            if not isinstance(tags, list):
+                                tags = []
+                            tags = [str(t).strip() for t in tags if str(t).strip()]
+
+                            items.append(
+                                {
+                                    "id": photo_id,
+                                    "media_type": "photo",
+                                    "title": title,
+                                    "default_title": default_title,
+                                    "filename": img.name,
+                                    "folder": rel_folder_str,
+                                    "video_url": None,
+                                    "cover_url": img_url,
+                                    "thumb_url": thumb_url,
+                                    "image_url": img_url,
+                                    "has_cover": True,
+                                    "page_count": 1,
+                                    "date": display_date,
+                                    "file_date": file_date,
+                                    "has_custom_date": has_custom_date,
+                                    "recorded_at": recorded_at,
+                                    "recorded_date": recorded_date,
+                                    "recorded_source": recorded_source,
+                                    "size_bytes": st.st_size,
+                                    "duration": None,
+                                    "width": img_w,
+                                    "height": img_h,
+                                    "tags": tags,
+                                    "description": str(entry_meta.get("description", "")),
+                                }
+                            )
+
+                if enable_cbz and cbz_files:
+                    for cbz_path in cbz_files:
+                        done_count += 1
+                        self._scan_progress["done"] = done_count
+                        st = stat_map.get(cbz_path)
                         if st is None:
                             try:
-                                st = img.stat()
+                                st = cbz_path.stat()
                             except OSError:
                                 continue
-                        total_bytes += st.st_size
-                        if st.st_mtime > latest_mtime:
-                            latest_mtime = st.st_mtime
-                        rel_img = self._rel_posix(video_root, img)
-                        pages.append({
-                            "name": img.name,
-                            "rel": rel_img,
-                            "url": self._media_url(ws_token, rel_img, st.st_mtime),
-                        })
+                        inner_pages = self._list_cbz_pages_cached(cbz_path, st)
+                        if not inner_pages:
+                            continue
+                        rel_cbz = self._rel_posix(video_root, cbz_path)
+                        cbz_id = f"cbz:{rel_cbz}"
+                        entry_meta = self._resolve_entry_meta(
+                            videos_meta, fallback_index, cbz_id, "cbz", cbz_path.name, st.st_size
+                        )
 
-                    if pages:
-                        file_date = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d")
-                        recorded_at = datetime.datetime.fromtimestamp(latest_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                        cover_img_path = remaining_images[0]
+                        pages = [
+                            {
+                                "name": posixpath.basename(inner),
+                                "rel": inner,
+                                "url": self._cbz_page_url(ws_token, rel_cbz, inner, st.st_mtime),
+                            }
+                            for inner in inner_pages
+                        ]
+
+                        cover_inner = inner_pages[0]
                         saved_cover = entry_meta.get("cover")
-                        if isinstance(saved_cover, str) and saved_cover:
-                            cand = (video_root / saved_cover).resolve()
-                            if cand.exists() and cand.is_file():
-                                try:
-                                    cand.relative_to(video_root)
-                                    cover_img_path = cand
-                                except ValueError:
-                                    pass
+                        if isinstance(saved_cover, str) and saved_cover in inner_pages:
+                            cover_inner = saved_cover
                         else:
-                            for img in remaining_images:
-                                if img.stem.lower() in ("cover", "thumb", "folder"):
-                                    cover_img_path = img
+                            for inner in inner_pages:
+                                stem = posixpath.splitext(posixpath.basename(inner))[0].lower()
+                                if stem in ("cover", "thumb", "folder"):
+                                    cover_inner = inner
                                     break
 
-                        try:
-                            cov_st = cover_img_path.stat()
-                            cov_rel = self._rel_posix(video_root, cover_img_path)
-                            cover_url = self._media_url(ws_token, cov_rel, cov_st.st_mtime)
-                            thumb_url = self._thumb_url(ws_token, cov_rel, cov_st.st_mtime)
-                            cov_w, cov_h = self._get_image_dims_cached(cover_img_path, cov_st)
-                        except OSError:
-                            cover_url = pages[0]["url"]
-                            thumb_url = pages[0]["url"]
-                            cov_w, cov_h = None, None
-
-                        default_title = folder.name
+                        file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
+                        recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        default_title = cbz_path.stem
                         title = (
                             entry_meta.get("title")
                             if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
@@ -2184,15 +2447,16 @@ class LibraryStore:
 
                         items.append(
                             {
-                                "id": comic_id,
+                                "id": cbz_id,
                                 "media_type": "comic",
+                                "is_cbz": True,
                                 "title": title,
                                 "default_title": default_title,
-                                "filename": folder.name,
-                                "folder": rel_folder,
+                                "filename": cbz_path.name,
+                                "folder": "" if is_root else self._rel_posix(video_root, folder),
                                 "video_url": None,
-                                "cover_url": cover_url,
-                                "thumb_url": thumb_url,
+                                "cover_url": self._cbz_page_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
+                                "thumb_url": self._cbz_thumb_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
                                 "has_cover": True,
                                 "page_count": len(pages),
                                 "pages": pages,
@@ -2201,171 +2465,22 @@ class LibraryStore:
                                 "recorded_at": recorded_at,
                                 "recorded_date": file_date,
                                 "recorded_source": "file",
-                                "size_bytes": total_bytes,
-                                "duration": None,
-                                "width": cov_w,
-                                "height": cov_h,
-                                "tags": tags,
-                                "description": str(entry_meta.get("description", "")),
-                            }
-                        )
-                elif remaining_images:
-                    rel_folder_str = "" if is_root else self._rel_posix(video_root, folder)
-                    for img in remaining_images:
-                        st = stat_map.get(img)
-                        if st is None:
-                            try:
-                                st = img.stat()
-                            except OSError:
-                                continue
-                        rel_img = self._rel_posix(video_root, img)
-                        photo_id = f"photo:{rel_img}"
-                        entry_meta = self._resolve_entry_meta(
-                            videos_meta, fallback_index, photo_id, "photo", img.name, st.st_size
-                        )
-                        file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
-                        img_url = self._media_url(ws_token, rel_img, st.st_mtime)
-                        thumb_url = self._thumb_url(ws_token, rel_img, st.st_mtime)
-                        img_w, img_h, exif_dt = self._get_image_info_cached(img, st)
-                        if exif_dt:
-                            recorded_at = exif_dt
-                            recorded_date = exif_dt[:10]
-                            recorded_source = "exif"
-                        else:
-                            ts = st.st_mtime
-                            birth = getattr(st, "st_birthtime", None)
-                            if isinstance(birth, (int, float)) and birth > 631152000:
-                                ts = min(ts, birth)
-                            recorded_at = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
-                            recorded_date = recorded_at[:10]
-                            recorded_source = "file"
-                        default_title = img.stem
-                        title = (
-                            entry_meta.get("title")
-                            if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
-                            else default_title
-                        )
-                        custom_date = entry_meta.get("custom_date")
-                        has_custom_date = bool(isinstance(custom_date, str) and custom_date.strip())
-                        display_date = custom_date if has_custom_date else file_date
-                        tags = entry_meta.get("tags", [])
-                        if not isinstance(tags, list):
-                            tags = []
-                        tags = [str(t).strip() for t in tags if str(t).strip()]
-
-                        items.append(
-                            {
-                                "id": photo_id,
-                                "media_type": "photo",
-                                "title": title,
-                                "default_title": default_title,
-                                "filename": img.name,
-                                "folder": rel_folder_str,
-                                "video_url": None,
-                                "cover_url": img_url,
-                                "thumb_url": thumb_url,
-                                "image_url": img_url,
-                                "has_cover": True,
-                                "page_count": 1,
-                                "date": display_date,
-                                "file_date": file_date,
-                                "has_custom_date": has_custom_date,
-                                "recorded_at": recorded_at,
-                                "recorded_date": recorded_date,
-                                "recorded_source": recorded_source,
                                 "size_bytes": st.st_size,
                                 "duration": None,
-                                "width": img_w,
-                                "height": img_h,
+                                "width": None,
+                                "height": None,
                                 "tags": tags,
                                 "description": str(entry_meta.get("description", "")),
                             }
                         )
-
-            if enable_cbz and cbz_files:
-                for cbz_path in cbz_files:
-                    st = stat_map.get(cbz_path)
-                    if st is None:
-                        try:
-                            st = cbz_path.stat()
-                        except OSError:
-                            continue
-                    inner_pages = self._list_cbz_pages_cached(cbz_path, st)
-                    if not inner_pages:
-                        continue
-                    rel_cbz = self._rel_posix(video_root, cbz_path)
-                    cbz_id = f"cbz:{rel_cbz}"
-                    entry_meta = self._resolve_entry_meta(
-                        videos_meta, fallback_index, cbz_id, "cbz", cbz_path.name, st.st_size
-                    )
-
-                    pages = [
-                        {
-                            "name": posixpath.basename(inner),
-                            "rel": inner,
-                            "url": self._cbz_page_url(ws_token, rel_cbz, inner, st.st_mtime),
-                        }
-                        for inner in inner_pages
-                    ]
-
-                    cover_inner = inner_pages[0]
-                    saved_cover = entry_meta.get("cover")
-                    if isinstance(saved_cover, str) and saved_cover in inner_pages:
-                        cover_inner = saved_cover
-                    else:
-                        for inner in inner_pages:
-                            stem = posixpath.splitext(posixpath.basename(inner))[0].lower()
-                            if stem in ("cover", "thumb", "folder"):
-                                cover_inner = inner
-                                break
-
-                    file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
-                    recorded_at = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                    default_title = cbz_path.stem
-                    title = (
-                        entry_meta.get("title")
-                        if isinstance(entry_meta.get("title"), str) and entry_meta.get("title").strip()
-                        else default_title
-                    )
-                    custom_date = entry_meta.get("custom_date")
-                    display_date = (
-                        custom_date
-                        if isinstance(custom_date, str) and custom_date.strip()
-                        else file_date
-                    )
-                    tags = entry_meta.get("tags", [])
-                    if not isinstance(tags, list):
-                        tags = []
-                    tags = [str(t).strip() for t in tags if str(t).strip()]
-
-                    items.append(
-                        {
-                            "id": cbz_id,
-                            "media_type": "comic",
-                            "is_cbz": True,
-                            "title": title,
-                            "default_title": default_title,
-                            "filename": cbz_path.name,
-                            "folder": "" if is_root else self._rel_posix(video_root, folder),
-                            "video_url": None,
-                            "cover_url": self._cbz_page_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
-                            "thumb_url": self._cbz_thumb_url(ws_token, rel_cbz, cover_inner, st.st_mtime),
-                            "has_cover": True,
-                            "page_count": len(pages),
-                            "pages": pages,
-                            "date": display_date,
-                            "file_date": file_date,
-                            "recorded_at": recorded_at,
-                            "recorded_date": file_date,
-                            "recorded_source": "file",
-                            "size_bytes": st.st_size,
-                            "duration": None,
-                            "width": None,
-                            "height": None,
-                            "tags": tags,
-                            "description": str(entry_meta.get("description", "")),
-                        }
-                    )
+        finally:
+            self._scan_progress = {
+                "active": False,
+                "phase": "done",
+                "workspace": _workspace_name(video_root),
+                "done": total_items_est,
+                "total": total_items_est,
+            }
 
         items.sort(key=lambda x: (x["date"], x["title"].lower()), reverse=True)
         return {
@@ -2781,7 +2896,6 @@ class LibraryStore:
             "ok": True,
             "trashed_id": item_id,
             "trashed_name": trashed_name,
-            "library": self.scan_library(),
         }
 
     def resolve_media_path(self, raw_rel_path: str) -> tuple[Path | None, int]:
@@ -2891,6 +3005,10 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             self._send_json(self.store.scan_library())
             return
 
+        if path == "/api/scan-progress":
+            self._send_json(self.store.get_scan_progress())
+            return
+
         if path.startswith("/subtitle/"):
             data, status = self.store.get_parsed_subtitle(path[len("/subtitle/"):])
             if data is None:
@@ -2925,6 +3043,11 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         try:
+            if path == "/api/scan-cancel":
+                self.store.cancel_scan()
+                self._send_json({"ok": True})
+                return
+
             if path == "/api/workspace/pick":
                 result = pick_native_folder()
                 self._send_json(result)
