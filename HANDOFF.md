@@ -113,11 +113,11 @@ Shrink/
 | Method | Path | 說明 |
 | :--- | :--- | :--- |
 | `GET` | `/` | 回傳 `index.html` |
-| `GET` | `/api/library` | 回傳 `{ ok, needs_workspace, workspace, workspaces, settings, tag_groups, videos }` |
+| `GET` | `/api/library` | 回傳 `{ ok, needs_workspace, workspace, workspaces, settings, tag_groups, videos }`（支援 `?refresh=1` 強制繞過工作階段快照） |
 | `GET` | `/api/scan-progress` | 即時回傳目前掃描進度 `{ active, phase, workspace, done, total, files_seen }` |
 | `POST` | `/api/scan-cancel` | 立即設定中止旗標並停止目前大型資料夾掃描（約 25ms 回應） |
 | `POST` | `/api/workspace/select` | 切換至 `{ path }` 並寫入 `shrink_config.json`，回傳最新掃描結果 |
-| `POST` | `/api/workspace/pick` | 呼叫系統原生資料夾選擇視窗（macOS `osascript` / Windows PowerShell） |
+| `POST` | `/api/workspace/pick` | 呼叫系統原生資料夾選擇視窗（macOS `osascript` / Windows COM `IFileOpenDialog`，含 PowerShell 備援） |
 | `POST` | `/api/workspace/remove` | 從歷史清單移除 `{ path }`（絕不刪除硬碟檔案） |
 | `POST` | `/api/workspace/tag-groups` | 更新目前工作區獨立的 `{ tag_groups }`（各工作區完全隔離） |
 | `POST` | `/api/workspace/settings` | 更新目前工作區開關 `{ enable_images, group_image_folders, enable_cbz }` 並重掃 |
@@ -159,13 +159,17 @@ Shrink/
   - `group_image_folders` 開啟時，才將含圖片的子資料夾合併成一本本「漫畫／圖集」卡片。
   - `enable_cbz` 為獨立開關，專門免解壓讀取 `.cbz` 漫畫檔。
 - **網格比例規則**：影片維持 `16:9`；散裝照片統一鎖定 `4:3`（避免直照撐出整排空白洞，點開閱讀器仍為完整原比例）；漫畫／圖集封面採自適應比例（直式書本／橫式相簿）。
-- **純 Python 單次掃描影片中繼資料**：掃描改用 `os.scandir`（Windows 零額外 `stat` 呼叫），解析 MP4/MOV/M4V 的 `moov` 時一次取得拍攝時間（`com.apple.quicktime.creationdate` / `mvhd`）、**片長（`mvhd`）與解析度含直拍旋轉（`tkhd`）**，免除瀏覽器逐一開片探測。
+- **純 Python 平行掃描與持久化 SQLite 探測快取**：
+  - 掃描改用多執行緒平行 `os.scandir`（Windows 零額外 `stat` 呼叫），解析 MP4/MOV/M4V 的 `moov` 時一次取得拍攝時間（`com.apple.quicktime.creationdate` / `mvhd`）、**片長（`mvhd`）與解析度含直拍旋轉（`tkhd`）**，免除瀏覽器逐一開片探測。
+  - 首次同步僅平行探測前 `SYNC_PROBE_LIMIT = 120` 筆未快取檔案，其餘交由背景執行緒低優先權完成並寫入本機 SSD 的 `probe_cache.sqlite3`（SQLite WAL 模式，Windows 位於 `%LOCALAPPDATA%\Shrink\probe_cache.sqlite3`），重啟後掃描快取命中僅需數十毫秒；`shrink_config.json` 亦改為記憶體快取＋0.4s 非阻塞延遲寫入隨身碟。
+  - 過濾影片配對封面時先以同資料夾檔名比對，避免對數千張圖片重複呼叫 `Path.resolve()`。
 - **照片 EXIF 拍攝時間**：JPEG 以串流尋址讀取標記（不再受 64 KB 檔頭限制，超大 EXIF/XMP/ICC 也能讀到 SOF 尺寸），依序採用 `DateTimeOriginal` → `DateTimeDigitized` → `DateTime`；無 EXIF 時退回檔案建立／修改時間中較早者。項目回傳 `recorded_source`（`exif` / `metadata` / `file`）與 `has_custom_date`。
 - **顯示日期來源（設定頁）**：「拍攝日期優先（預設）」／「跟隨排序自動切換」／「檔案修改日期」；使用者自訂日期永遠優先顯示。網格縮圖（`/thumb/`、`/video-thumb/` 560px）載入後**不可**覆寫原始解析度。
 - **百倍相片與超大型影片庫載入加速**：
-  - **網格零 `<video>` 元件**：無封面影片一律透過 `/video-thumb/` 取得 ~20KB 靜態 JPEG（搭配 `loading="lazy"`），絕不在網格塞大量 `<video>` 導致瀏覽器 6 連線塞爆與顯卡解碼器耗盡。
-  - **本機 SSD 縮圖快取分離**：在 Windows（`%LOCALAPPDATA%\Shrink\thumb_cache`）或從 macOS `/Volumes/` 外接碟執行時（`~/Library/Caches/Shrink/thumb_cache`），可拋棄式縮圖快取自動放本機 SSD，唯讀回退檢查舊 `.thumb_cache/`；`shrink_config.json` 與 `metadata.json` 仍留存於 Shrink 自身目錄（且 `metadata.json` 採記憶體快取＋探測寫入 1.5s 防抖合併）。
-  - **高吞吐串流與 I/O 禮讓**：`ShrinkHTTPServer`（`request_queue_size=128`、`daemon_threads=True`、`disable_nagle_algorithm=True`），影片開放式 `Range` 請求分段為 2MB／4MB 以維持 Keep-Alive 連線複用；背景影片縮圖限制 2 併發且遇到 `/media/` 影片串流時主動讓路。
+  - **雙埠口專用縮圖通道**：啟動時於相鄰埠口另開縮圖專用 `ShrinkHTTPServer`（`thumb_base_url`，帶 `Access-Control-Allow-Origin: *`），突破瀏覽器同源 6 條連線上限，縮圖載入完全不搶佔影片串流、API 與閱讀器原圖的連線。
+  - **網格零 `<video>` 元件與漸進式渲染**：無封面影片一律透過 `/video-thumb/` 取得 ~20KB 靜態 JPEG；前端採首批 72 張＋`IntersectionObserver` 逐批 96 張漸進式渲染，編輯單一項目採 DOM 原地替換不重繪整頁，搜尋採 80ms 防抖；`withScanProgress` 超過 180ms 才顯示進度框，消除快速切換時的黑屏閃爍；閱讀器開圖以 `thumb_url` 鋪底再無縫切換原圖。
+  - **本機 SSD 快取分離與 `PIL.Image.draft()`**：在 Windows（`%LOCALAPPDATA%\Shrink\`）或從 macOS `/Volumes/` 外接碟執行時（`~/Library/Caches/Shrink/`），縮圖與 SQLite 探測快取皆放本機 SSD（唯讀回退檢查舊 `.thumb_cache/`）；JPEG 縮圖使用 `im.draft()` 硬體 DCT 降採樣加速並於空閒時背景預熱；`shrink_config.json` 與 `metadata.json` 仍留存於 Shrink 自身目錄。
+  - **高吞吐尾部感知串流與 I/O 禮讓**：`ShrinkHTTPServer`（`request_queue_size=128`、`daemon_threads=True`、`disable_nagle_algorithm=True`），影片開放式 `Range` 請求採 2MB／8MB 分段、檔尾 32MB 以內（`moov=END`）單次完整傳送，且回傳 `Cache-Control: private, max-age=3600` 讓預覽後點擊播放瞬間起播；背景縮圖限制 2 併發且遇到 `/media/` 影片串流時主動讓路。
   - **懸停預覽引擎**：`preload="auto"`、已知片長直接 `#t=` 跳轉第一精華片段、等 `playing` 才啟動 5 秒倒數；預覽與播放期間暫停背景探測佇列。
 
 ### Windows 相容性注意事項

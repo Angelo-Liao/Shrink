@@ -15,6 +15,7 @@ import posixpath
 import re
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import urllib.parse
 import uuid
 import webbrowser
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,8 +56,10 @@ HAS_IMAGE_THUMB_ENGINE = HAS_PIL or HAS_SIPS or HAS_WIN_SHELL_THUMB
 HAS_VIDEO_THUMB_ENGINE = HAS_CV2 or (FFMPEG_BIN is not None) or HAS_WIN_SHELL_THUMB
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
+SYNC_PROBE_LIMIT = 120      # Bound initial blocking header probes; stream rest in background
 VIDEO_RANGE_CHUNK_INITIAL = 2 * 1024 * 1024   # 2 MB cap for open-ended Range: bytes=0-
-VIDEO_RANGE_CHUNK_STREAM = 4 * 1024 * 1024    # 4 MB cap for open-ended Range: bytes=N-
+VIDEO_RANGE_CHUNK_STREAM = 8 * 1024 * 1024    # 8 MB cap for open-ended Range: bytes=N-
+VIDEO_TAIL_FULL_THRESHOLD = 32 * 1024 * 1024  # Serve full tail (<=32 MB) in 1 read for moov=END MP4s
 CBZ_EXTS = {".cbz"}
 SUBTITLE_EXTS = {".ass", ".ssa", ".srt", ".vtt"}
 FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2", ".ttc"}
@@ -681,10 +685,20 @@ def _make_pil_thumb_bytes(src: Path | bytes, max_dim: int = THUMB_MAX_DIM, quali
     try:
         fp = io.BytesIO(src) if isinstance(src, (bytes, bytearray)) else src
         with _PILImage.open(fp) as im:
-            im = _PILImageOps.exif_transpose(im)
-            if im.mode not in ("RGB", "L"):
-                im = im.convert("RGB")
-            elif im.mode == "L":
+            orient = 1
+            try:
+                orient = im.getexif().get(274, 1)
+            except Exception:
+                pass
+            if im.format == "JPEG":
+                try:
+                    # Hardware-accelerated JPEG 1/2, 1/4, 1/8 DCT scaling during decode
+                    im.draft("RGB", (max_dim * 2, max_dim * 2))
+                except Exception:
+                    pass
+            if orient and orient != 1:
+                im = _PILImageOps.exif_transpose(im)
+            if im.mode != "RGB":
                 im = im.convert("RGB")
             im.thumbnail((max_dim, max_dim), _PILImage.Resampling.BILINEAR)
             out = io.BytesIO()
@@ -886,22 +900,106 @@ def _make_video_thumb_bytes(path: Path, max_dim: int = THUMB_MAX_DIM, quality: i
     return None
 
 
-def _resolve_fast_thumb_cache_dir(app_dir: Path) -> Path:
-    """Use fast local NVMe/SSD cache dir when running on Windows or from external volumes."""
+def _resolve_local_cache_root(app_dir: Path) -> Path:
+    """Resolve fast local SSD cache root for disposable caches (thumbs & SQLite probe DB)."""
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "Shrink" / "thumb_cache"
+            return Path(local_app) / "Shrink"
     elif sys.platform == "darwin":
         if str(app_dir).startswith("/Volumes/"):
-            return Path.home() / "Library" / "Caches" / "Shrink" / "thumb_cache"
+            return Path.home() / "Library" / "Caches" / "Shrink"
     return app_dir / ".thumb_cache"
 
 
-def _scandir_walk(root: Path, cancel_event: threading.Event | None = None):
-    """Fast recursive os.scandir walker yielding (folder_path, dir_names, file_entries_with_stat).
-    On Windows, DirEntry.stat() reuses FindFirstFile/FindNextFile metadata with ZERO extra syscalls.
-    """
+def _resolve_fast_thumb_cache_dir(app_dir: Path) -> Path:
+    """Use fast local NVMe/SSD cache dir when running on Windows or from external volumes."""
+    root = _resolve_local_cache_root(app_dir)
+    if root.name == ".thumb_cache":
+        return root
+    return root / "thumb_cache"
+
+
+class ProbeCacheDB:
+    """Persistent SQLite WAL cache for file header probes (MP4 duration/res/date & image dims/EXIF)."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._ready = False
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS media_probes (
+                        path TEXT PRIMARY KEY,
+                        mtime_ns INTEGER NOT NULL,
+                        size INTEGER NOT NULL,
+                        kind TEXT NOT NULL,
+                        width INTEGER,
+                        height INTEGER,
+                        duration REAL,
+                        rec_at TEXT NOT NULL,
+                        rec_src TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.commit()
+            self._ready = True
+        except Exception:
+            self._ready = False
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self.db_path), timeout=5.0)
+
+    def load_all(
+        self,
+    ) -> tuple[
+        dict[tuple[str, int, int], tuple[str, str, float | None, int | None, int | None]],
+        dict[tuple[str, int, int], tuple[int | None, int | None, str | None]],
+    ]:
+        vid_cache: dict[tuple[str, int, int], tuple[str, str, float | None, int | None, int | None]] = {}
+        img_cache: dict[tuple[str, int, int], tuple[int | None, int | None, str | None]] = {}
+        if not self._ready:
+            return vid_cache, img_cache
+        with self._lock:
+            try:
+                with self._connect() as conn:
+                    cur = conn.execute(
+                        "SELECT path, mtime_ns, size, kind, width, height, duration, rec_at, rec_src FROM media_probes"
+                    )
+                    for path_s, mtime_ns, size, kind, w, h, dur, rec_at, rec_src in cur:
+                        key = (path_s, int(mtime_ns), int(size))
+                        if kind == "video":
+                            vid_cache[key] = (rec_at, rec_src, dur, w, h)
+                        elif kind == "img":
+                            img_cache[key] = (w, h, rec_at if rec_at else None)
+            except Exception:
+                pass
+        return vid_cache, img_cache
+
+    def upsert_many(self, rows: list[tuple[str, int, int, str, int | None, int | None, float | None, str, str]]) -> None:
+        if not self._ready or not rows:
+            return
+        with self._lock:
+            try:
+                with self._connect() as conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO media_probes "
+                        "(path, mtime_ns, size, kind, width, height, duration, rec_at, rec_src) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows,
+                    )
+                    conn.commit()
+            except Exception:
+                pass
+
+
+def _scandir_single_tree(root: Path, cancel_event: threading.Event | None = None):
+    """Iterative scandir walk yielding (folder_path, dir_names, file_entries_with_stat)."""
     stack: list[Path] = [root]
     while stack:
         if cancel_event is not None and cancel_event.is_set():
@@ -930,9 +1028,140 @@ def _scandir_walk(root: Path, cancel_event: threading.Event | None = None):
             continue
         subdirs.sort(key=lambda p: p.name.lower())
         yield folder, [d.name for d in subdirs], file_entries
-        # Push in reverse order so pop() visits subdirectories in sorted order
         for d in reversed(subdirs):
             stack.append(d)
+
+
+def _scandir_walk(root: Path, cancel_event: threading.Event | None = None):
+    """Fast parallel os.scandir walker yielding (folder_path, dir_names, file_entries_with_stat)."""
+    top_subdirs: list[Path] = []
+    top_files: list[tuple[Path, str, os.stat_result]] = []
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                name = entry.name
+                if name.startswith(".") or name.startswith("._"):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if name not in IGNORED_DIRS:
+                            top_subdirs.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        top_files.append((Path(entry.path), name, st))
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+    top_subdirs.sort(key=lambda p: p.name.lower())
+    yield root, [d.name for d in top_subdirs], top_files
+
+    if not top_subdirs or (cancel_event is not None and cancel_event.is_set()):
+        return
+
+    if len(top_subdirs) == 1:
+        yield from _scandir_single_tree(top_subdirs[0], cancel_event)
+        return
+
+    def collect_subtree(sub_root: Path) -> list[tuple[Path, list[str], list[tuple[Path, str, os.stat_result]]]]:
+        return list(_scandir_single_tree(sub_root, cancel_event))
+
+    with ThreadPoolExecutor(max_workers=min(4, len(top_subdirs))) as ex:
+        for batch in ex.map(collect_subtree, top_subdirs):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            for item in batch:
+                yield item
+
+
+def _win_pick_folder_com() -> dict[str, Any]:
+    """Open the modern Windows 10/11 IFileOpenDialog folder picker instantly via COM."""
+    import ctypes
+    from ctypes import wintypes
+
+    ole32 = ctypes.windll.ole32
+    user32 = ctypes.windll.user32
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", wintypes.DWORD),
+            ("Data2", wintypes.WORD),
+            ("Data3", wintypes.WORD),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    def _guid(s: str) -> _GUID:
+        u = uuid.UUID(s)
+        return _GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+    clsid_fod = _guid("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}")
+    iid_fod = _guid("{d57c7288-d4ad-4768-be02-9d969532d960}")
+
+    co_create = ole32.CoCreateInstance
+    co_create.argtypes = [
+        ctypes.POINTER(_GUID), ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+    ]
+    co_create.restype = ctypes.HRESULT
+
+    ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+    dlg = ctypes.c_void_p()
+    hr = co_create(ctypes.byref(clsid_fod), None, 1, ctypes.byref(iid_fod), ctypes.byref(dlg))
+    if hr != 0 or not dlg:
+        raise RuntimeError(f"CoCreateInstance failed: {hr:#x}")
+
+    vtbl = ctypes.cast(ctypes.cast(dlg, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    rel_fn = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+    show_fn = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.HWND)(vtbl[3])
+    set_opts_fn = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.DWORD)(vtbl[9])
+    get_opts_fn = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD))(vtbl[10])
+    set_title_fn = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, wintypes.LPCWSTR)(vtbl[17])
+    get_res_fn = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(vtbl[20])
+
+    try:
+        opts = wintypes.DWORD()
+        get_opts_fn(dlg, ctypes.byref(opts))
+        # FOS_PICKFOLDERS (0x20) | FOS_FORCEFILESYSTEM (0x40) | FOS_PATHMUSTEXIST (0x800)
+        set_opts_fn(dlg, opts.value | 0x20 | 0x40 | 0x800)
+        set_title_fn(dlg, "選擇 Shrink 影片／相片資料夾")
+
+        hwnd_owner = user32.GetForegroundWindow()
+        hr_show = show_fn(dlg, hwnd_owner)
+        if hr_show == -2147023673:  # HRESULT 0x800704C7 (ERROR_CANCELLED)
+            return {"ok": False, "cancelled": True}
+        if hr_show != 0:
+            return {"ok": False, "error": f"資料夾視窗開啟失敗 (0x{hr_show & 0xFFFFFFFF:08x})"}
+
+        shell_item = ctypes.c_void_p()
+        hr_res = get_res_fn(dlg, ctypes.byref(shell_item))
+        if hr_res != 0 or not shell_item:
+            return {"ok": False, "cancelled": True}
+
+        si_vtbl = ctypes.cast(
+            ctypes.cast(shell_item, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p)
+        )
+        si_rel = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(si_vtbl[2])
+        get_name = ctypes.WINFUNCTYPE(
+            ctypes.HRESULT, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)
+        )(si_vtbl[5])
+
+        name_ptr = ctypes.c_void_p()
+        try:
+            # SIGDN_FILESYSPATH = 0x80058000
+            hr_name = get_name(shell_item, 0x80058000, ctypes.byref(name_ptr))
+            if hr_name != 0 or not name_ptr:
+                return {"ok": False, "cancelled": True}
+            chosen = ctypes.wstring_at(name_ptr.value)
+            return {"ok": True, "path": chosen} if chosen else {"ok": False, "cancelled": True}
+        finally:
+            if name_ptr:
+                ole32.CoTaskMemFree(name_ptr)
+            si_rel(shell_item)
+    finally:
+        rel_fn(dlg)
 
 
 def pick_native_folder() -> dict[str, Any]:
@@ -965,6 +1194,10 @@ def pick_native_folder() -> dict[str, Any]:
         return {"ok": True, "path": chosen}
 
     if sys.platform == "win32":
+        try:
+            return _win_pick_folder_com()
+        except Exception:
+            pass
         ps_script = (
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
             "Add-Type -AssemblyName System.Windows.Forms; "
@@ -1144,22 +1377,30 @@ class LibraryStore:
         self.config_path = self.app_dir / "shrink_config.json"
         self.metadata_path = self.app_dir / "metadata.json"
         self.legacy_thumb_cache_dir = self.app_dir / ".thumb_cache"
-        self.thumb_cache_dir = _resolve_fast_thumb_cache_dir(self.app_dir)
+        cache_root = _resolve_local_cache_root(self.app_dir)
+        self.thumb_cache_dir = cache_root if cache_root.name == ".thumb_cache" else (cache_root / "thumb_cache")
+        self.probe_db = ProbeCacheDB(cache_root / "probe_cache.sqlite3")
+        self.thumb_base_url = ""
         self._lock = threading.Lock()
         self.active_workspace: Path | None = None
-        self._video_info_cache: dict[tuple[str, float, int], tuple[str, str, float | None, int | None, int | None]] = {}
-        self._img_info_cache: dict[tuple[str, float, int], tuple[int | None, int | None, str | None]] = {}
+        self._video_info_cache, self._img_info_cache = self.probe_db.load_all()
         self._cbz_cache: dict[tuple[str, int, int], list[str]] = {}
         self._sub_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._ws_snapshot_cache: dict[str, tuple[float, int, tuple[bool, bool, bool], dict[str, Any]]] = {}
         self._meta_cache: dict[str, Any] | None = None
         self._meta_cache_sig: tuple[int, int] | None = None
         self._meta_dirty = False
         self._meta_flush_timer: threading.Timer | None = None
+        self._cfg_cache: dict[str, Any] | None = None
+        self._cfg_dirty = False
+        self._cfg_flush_timer: threading.Timer | None = None
         self._thumb_sem = threading.Semaphore(4)
         self._video_thumb_sem = threading.Semaphore(2)
         self._thumb_inflight: dict[str, threading.Lock] = {}
         self._thumb_inflight_guard = threading.Lock()
         self._media_priority_until = 0.0
+        self._bg_probe_gen = 0
+        self._bg_warm_gen = 0
         self._scan_progress: dict[str, Any] = {
             "active": False,
             "phase": "idle",
@@ -1192,12 +1433,19 @@ class LibraryStore:
         }
 
     def _load_config_unlocked(self) -> dict[str, Any]:
+        if self._cfg_cache is not None:
+            return {
+                "last_workspace": self._cfg_cache.get("last_workspace"),
+                "workspaces": list(self._cfg_cache.get("workspaces", [])),
+            }
         if not self.config_path.exists():
-            return self._default_config()
+            self._cfg_cache = self._default_config()
+            return {"last_workspace": None, "workspaces": []}
         try:
             raw = json.loads(self.config_path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
-                return self._default_config()
+                self._cfg_cache = self._default_config()
+                return {"last_workspace": None, "workspaces": []}
             last_ws = raw.get("last_workspace")
             if last_ws is not None and not isinstance(last_ws, str):
                 last_ws = None
@@ -1221,12 +1469,45 @@ class LibraryStore:
                             "path": p,
                             **({"last_opened": item["last_opened"]} if item.get("last_opened") else {}),
                         })
-            return {"last_workspace": last_ws, "workspaces": cleaned_list}
+            parsed_cfg = {"last_workspace": last_ws, "workspaces": cleaned_list}
+            self._cfg_cache = parsed_cfg
+            return {"last_workspace": last_ws, "workspaces": list(cleaned_list)}
         except (OSError, json.JSONDecodeError):
-            return self._default_config()
+            self._cfg_cache = self._default_config()
+            return {"last_workspace": None, "workspaces": []}
 
     def _save_config_unlocked(self, cfg: dict[str, Any]) -> None:
+        if self._cfg_flush_timer is not None:
+            self._cfg_flush_timer.cancel()
+            self._cfg_flush_timer = None
         self._write_json_atomic(self.config_path, cfg)
+        self._cfg_cache = {
+            "last_workspace": cfg.get("last_workspace"),
+            "workspaces": list(cfg.get("workspaces", [])),
+        }
+        self._cfg_dirty = False
+
+    def _schedule_config_flush_unlocked(self, cfg: dict[str, Any]) -> None:
+        self._cfg_cache = {
+            "last_workspace": cfg.get("last_workspace"),
+            "workspaces": list(cfg.get("workspaces", [])),
+        }
+        self._cfg_dirty = True
+        if self._cfg_flush_timer is not None:
+            self._cfg_flush_timer.cancel()
+        timer = threading.Timer(0.4, self.flush_config)
+        timer.daemon = True
+        self._cfg_flush_timer = timer
+        timer.start()
+
+    def flush_config(self) -> None:
+        with self._lock:
+            if not self._cfg_dirty or self._cfg_cache is None:
+                return
+            try:
+                self._save_config_unlocked(self._cfg_cache)
+            except OSError:
+                pass
 
     def _restore_last_workspace(self) -> None:
         with self._lock:
@@ -1274,7 +1555,7 @@ class LibraryStore:
             others = [w for w in cfg["workspaces"] if w.get("path") != ws_str]
             cfg["workspaces"] = [ws_entry, *others][:30]
             cfg["last_workspace"] = ws_str
-            self._save_config_unlocked(cfg)
+            self._schedule_config_flush_unlocked(cfg)
             self.active_workspace = resolved
             payload["workspaces"] = cfg["workspaces"]
 
@@ -1291,7 +1572,7 @@ class LibraryStore:
             cfg["workspaces"] = [w for w in cfg["workspaces"] if w.get("path") != target_str]
             if cfg.get("last_workspace") == target_str:
                 cfg["last_workspace"] = cfg["workspaces"][0]["path"] if cfg["workspaces"] else None
-            self._save_config_unlocked(cfg)
+            self._schedule_config_flush_unlocked(cfg)
             remaining = list(cfg["workspaces"])
 
         return {"ok": True, "workspaces": remaining}
@@ -1374,7 +1655,7 @@ class LibraryStore:
                 curr["enable_cbz"] = bool(payload["enable_cbz"])
             meta.setdefault("workspace_settings", {})[ws_key] = curr
             self._save_metadata_unlocked(meta)
-        result = self.scan_library()
+        result = self.scan_library(force_refresh=True)
         result["ok"] = True
         return result
 
@@ -1413,6 +1694,7 @@ class LibraryStore:
             meta = self._load_metadata_unlocked()
             meta.setdefault("workspace_tag_groups", {})[ws_key] = cleaned
             self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
         return cleaned
 
@@ -1446,6 +1728,12 @@ class LibraryStore:
                 self._save_metadata_unlocked(self._meta_cache)
             except OSError:
                 pass
+
+    def invalidate_workspace_cache(self, ws_key: str | None = None) -> None:
+        if ws_key is None:
+            self._ws_snapshot_cache.clear()
+        else:
+            self._ws_snapshot_cache.pop(ws_key, None)
 
     def get_scan_progress(self) -> dict[str, Any]:
         return dict(self._scan_progress)
@@ -1494,8 +1782,8 @@ class LibraryStore:
     def _thumb_url(self, ws_token: str, rel_posix: str, mtime: float | None = None) -> str:
         encoded = urllib.parse.quote(rel_posix, safe="/")
         if mtime is not None:
-            return f"/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
-        return f"/thumb/{encoded}?w={ws_token}"
+            return f"{self.thumb_base_url}/thumb/{encoded}?w={ws_token}&v={int(mtime)}"
+        return f"{self.thumb_base_url}/thumb/{encoded}?w={ws_token}"
 
     def _video_thumb_url(
         self, ws_token: str, rel_posix: str, mtime: float | None = None, size: int | None = None
@@ -1506,7 +1794,7 @@ class LibraryStore:
             parts.append(f"v={int(mtime)}")
         if size is not None:
             parts.append(f"s={size}")
-        return f"/video-thumb/{encoded}?{'&'.join(parts)}"
+        return f"{self.thumb_base_url}/video-thumb/{encoded}?{'&'.join(parts)}"
 
     def _subtitle_url(self, ws_token: str, rel_posix: str, mtime: float) -> str:
         encoded = urllib.parse.quote(rel_posix, safe="/")
@@ -1538,7 +1826,7 @@ class LibraryStore:
     def _cbz_thumb_url(self, ws_token: str, rel_cbz: str, inner_name: str, mtime: float) -> str:
         enc_cbz = urllib.parse.quote(rel_cbz, safe="/")
         enc_p = urllib.parse.quote(inner_name, safe="")
-        return f"/cbz-thumb/{enc_cbz}?w={ws_token}&v={int(mtime)}&p={enc_p}"
+        return f"{self.thumb_base_url}/cbz-thumb/{enc_cbz}?w={ws_token}&v={int(mtime)}&p={enc_p}"
 
     def _list_cbz_pages_cached(self, cbz_path: Path, stat: os.stat_result) -> list[str]:
         key = (str(cbz_path), stat.st_mtime_ns, stat.st_size)
@@ -1674,13 +1962,95 @@ class LibraryStore:
         return raw_bytes, mime, HTTPStatus.OK
 
     def _get_image_info_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None, str | None]:
-        key = (str(path), stat.st_mtime, stat.st_size)
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
         cached = self._img_info_cache.get(key)
         if cached is not None:
             return cached
         info = read_image_info(path)
         self._img_info_cache[key] = info
         return info
+
+    def _probe_one_media(
+        self, kind: str, path: Path, stat: os.stat_result
+    ) -> tuple[tuple[str, int, int], Any, tuple[str, int, int, str, int | None, int | None, float | None, str, str]]:
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        if kind == "video":
+            info = extract_video_fast_info(path, stat)
+            rec_at, rec_src, dur, w, h = info
+            row = (str(path), stat.st_mtime_ns, stat.st_size, "video", w, h, dur, rec_at, rec_src)
+            return key, info, row
+        w, h, exif_dt = read_image_info(path)
+        info = (w, h, exif_dt)
+        row = (str(path), stat.st_mtime_ns, stat.st_size, "img", w, h, None, exif_dt or "", "exif" if exif_dt else "file")
+        return key, info, row
+
+    def _start_background_probe(
+        self, tasks: list[tuple[str, Path, os.stat_result]], ws_key: str
+    ) -> None:
+        if not tasks:
+            return
+        self._bg_probe_gen += 1
+        my_gen = self._bg_probe_gen
+
+        def worker() -> None:
+            batch: list[tuple[str, int, int, str, int | None, int | None, float | None, str, str]] = []
+            for kind, p, st in tasks:
+                if my_gen != self._bg_probe_gen:
+                    return
+                if self._scan_progress.get("active"):
+                    time.sleep(0.2)
+                self._yield_for_media_priority()
+                try:
+                    key, info, row = self._probe_one_media(kind, p, st)
+                    if kind == "video":
+                        self._video_info_cache[key] = info
+                    else:
+                        self._img_info_cache[key] = info
+                    batch.append(row)
+                except OSError:
+                    continue
+                if len(batch) >= 200:
+                    self.probe_db.upsert_many(batch)
+                    batch.clear()
+                    time.sleep(0.02)
+            if batch:
+                self.probe_db.upsert_many(batch)
+            if my_gen == self._bg_probe_gen:
+                self.invalidate_workspace_cache(ws_key)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_bg_thumb_warmer(
+        self, tasks: list[tuple[str, str, Path, int, int]], ws_key: str
+    ) -> None:
+        """Quietly pre-warm uncached thumbnails on NVMe SSD during idle moments."""
+        if not tasks:
+            return
+        self._bg_warm_gen += 1
+        my_gen = self._bg_warm_gen
+
+        def worker() -> None:
+            time.sleep(0.6)  # Let visible viewport thumbs finish first
+            for kind, rel_posix, path, mtime_ns, size in tasks:
+                if my_gen != self._bg_warm_gen:
+                    return
+                active = self.get_active_root()
+                if active is None or str(active) != ws_key:
+                    return
+                if self._scan_progress.get("active"):
+                    return
+                self._yield_for_media_priority()
+                if kind == "video":
+                    cache_name = f"v_{hashlib.sha1(f'vid|{path}|{mtime_ns}|{size}|{THUMB_MAX_DIM}'.encode('utf-8')).hexdigest()[:24]}.jpg"
+                    if self._find_cached_thumb(cache_name) is None:
+                        self.get_or_create_video_thumbnail(rel_posix)
+                else:
+                    cache_name = f"{hashlib.sha1(f'{path}|{mtime_ns}|{size}|{THUMB_MAX_DIM}'.encode('utf-8')).hexdigest()[:24]}.jpg"
+                    if self._find_cached_thumb(cache_name) is None:
+                        self.get_or_create_thumbnail(rel_posix)
+                time.sleep(0.01)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _get_image_dims_cached(self, path: Path, stat: os.stat_result) -> tuple[int | None, int | None]:
         w, h, _dt = self._get_image_info_cached(path, stat)
@@ -1918,7 +2288,7 @@ class LibraryStore:
                 merged[k] = v
         return merged
 
-    def scan_library(self, override_root: Path | None = None) -> dict[str, Any]:
+    def scan_library(self, override_root: Path | None = None, force_refresh: bool = False) -> dict[str, Any]:
         with self._lock:
             cfg = self._load_config_unlocked()
             meta = self._load_metadata_unlocked()
@@ -1941,18 +2311,40 @@ class LibraryStore:
 
         video_root = active_ws
         ws_key = str(video_root)
+        ws_settings = self._get_workspace_settings(meta, ws_key)
+        settings_sig = (
+            bool(ws_settings.get("enable_images", False)),
+            bool(ws_settings.get("group_image_folders", False)),
+            bool(ws_settings.get("enable_cbz", False)),
+        )
+        try:
+            root_mtime_ns = video_root.stat().st_mtime_ns
+        except OSError:
+            root_mtime_ns = 0
+
+        if not force_refresh:
+            snap = self._ws_snapshot_cache.get(ws_key)
+            if snap is not None:
+                snap_time, snap_root_mtime, snap_settings_sig, snap_payload = snap
+                if (
+                    (time.monotonic() - snap_time) < 30.0
+                    and snap_root_mtime == root_mtime_ns
+                    and snap_settings_sig == settings_sig
+                ):
+                    cached_out = dict(snap_payload)
+                    cached_out["workspaces"] = workspaces_list
+                    return cached_out
+
         ws_token = hashlib.sha1(ws_key.encode("utf-8")).hexdigest()[:8]
         ws_tag_groups = self._get_workspace_tag_groups(meta, ws_key)
-        ws_settings = self._get_workspace_settings(meta, ws_key)
-        enable_images = bool(ws_settings.get("enable_images", False))
-        group_image_folders = bool(ws_settings.get("group_image_folders", False))
-        enable_cbz = bool(ws_settings.get("enable_cbz", False))
+        enable_images, group_image_folders, enable_cbz = settings_sig
         videos_meta = meta.get("workspaces", {}).get(ws_key, {})
         if not isinstance(videos_meta, dict):
             videos_meta = {}
         fallback_index = self._build_fallback_meta_index(meta, ws_key)
 
         items: list[dict[str, Any]] = []
+        warm_tasks: list[tuple[str, str, Path, int, int]] = []
 
         self._scan_cancel_event.clear()
         self._scan_progress = {
@@ -1986,15 +2378,31 @@ class LibraryStore:
             if cancelled or self._scan_cancel_event.is_set():
                 return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
 
-            self._scan_progress["phase"] = "scanning"
-            self._scan_progress["total"] = total_items_est
-            done_count = 0
+            # Deterministic folder ordering after parallel subtree scan
+            folder_batches.sort(key=lambda pair: str(pair[0]).lower())
+
+            # Pass 1 (in-memory only, 0 file opens): organize folders, resolve covers, collect uncached probes
+            prepared_folders: list[dict[str, Any]] = []
+            probe_tasks: list[tuple[str, Path, os.stat_result]] = []
+            probe_seen: set[tuple[str, int, int]] = set()
+
+            def _enqueue_probe(kind: str, p: Path, st: os.stat_result) -> None:
+                key = (str(p), st.st_mtime_ns, st.st_size)
+                if key in probe_seen:
+                    return
+                if kind == "video":
+                    if key in self._video_info_cache:
+                        return
+                else:
+                    if key in self._img_info_cache:
+                        return
+                probe_seen.add(key)
+                probe_tasks.append((kind, p, st))
 
             for folder, file_entries in folder_batches:
                 if self._scan_cancel_event.is_set():
                     return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
                 is_root = folder == video_root
-
                 stat_map: dict[Path, os.stat_result] = {p: st for p, _name, st in file_entries}
                 visible_files = [p for p, _name, _st in file_entries]
                 video_files = sorted(
@@ -2016,9 +2424,165 @@ class LibraryStore:
                 if not video_files and (not enable_images or not image_files) and (not enable_cbz or not cbz_files):
                     continue
 
+                used_cover_local_names: set[str] = set()
+                used_cover_resolved: set[Path] = set()
+                video_records: list[tuple[Path, os.stat_result, str, dict[str, Any], Path | None]] = []
+
+                for vf in video_files:
+                    stat = stat_map.get(vf)
+                    if stat is None:
+                        try:
+                            stat = vf.stat()
+                        except OSError:
+                            continue
+                    rel_id = self._rel_posix(video_root, vf)
+                    _enqueue_probe("video", vf, stat)
+                    entry_meta = self._resolve_entry_meta(
+                        videos_meta, fallback_index, rel_id, "video", vf.name, stat.st_size
+                    )
+                    cover_path: Path | None = None
+                    saved_cover = entry_meta.get("cover")
+                    if isinstance(saved_cover, str) and saved_cover:
+                        candidate = (video_root / saved_cover).resolve()
+                        if candidate.exists() and candidate.is_file():
+                            try:
+                                candidate.relative_to(video_root)
+                                cover_path = candidate
+                            except ValueError:
+                                cover_path = None
+                    if cover_path is None:
+                        if is_root:
+                            vf_stem_l = vf.stem.lower()
+                            for img in image_files:
+                                if img.stem.lower() == vf_stem_l:
+                                    cover_path = img
+                                    break
+                        else:
+                            if len(video_files) == 1:
+                                cover_path = self._pick_folder_cover(image_files, vf.stem)
+                            else:
+                                vf_stem_l = vf.stem.lower()
+                                same_name = [img for img in image_files if img.stem.lower() == vf_stem_l]
+                                if same_name:
+                                    cover_path = same_name[0]
+                                elif len(image_files) == 1:
+                                    cover_path = image_files[0]
+
+                    if cover_path is not None:
+                        if cover_path.parent == folder:
+                            used_cover_local_names.add(cover_path.name.lower())
+                        else:
+                            used_cover_resolved.add(cover_path.resolve())
+                    video_records.append((vf, stat, rel_id, entry_meta, cover_path))
+
+                remaining_images: list[Path] = []
+                if enable_images and image_files:
+                    if not used_cover_local_names and not used_cover_resolved:
+                        remaining_images = image_files
+                    elif not used_cover_resolved:
+                        remaining_images = [
+                            img for img in image_files if img.name.lower() not in used_cover_local_names
+                        ]
+                    else:
+                        remaining_images = [
+                            img for img in image_files
+                            if img.name.lower() not in used_cover_local_names
+                            and img.resolve() not in used_cover_resolved
+                        ]
+
+                    if remaining_images:
+                        if not is_root and group_image_folders:
+                            rel_folder = self._rel_posix(video_root, folder)
+                            comic_id = f"comic:{rel_folder}"
+                            c_meta = self._resolve_entry_meta(
+                                videos_meta, fallback_index, comic_id, "comic", folder.name
+                            )
+                            cov_img = remaining_images[0]
+                            scov = c_meta.get("cover")
+                            if isinstance(scov, str) and scov:
+                                cand = (video_root / scov).resolve()
+                                if cand.exists() and cand.is_file():
+                                    try:
+                                        cand.relative_to(video_root)
+                                        cov_img = cand
+                                    except ValueError:
+                                        pass
+                            else:
+                                for img in remaining_images:
+                                    if img.stem.lower() in ("cover", "thumb", "folder"):
+                                        cov_img = img
+                                        break
+                            cov_st = stat_map.get(cov_img)
+                            if cov_st is not None:
+                                _enqueue_probe("img", cov_img, cov_st)
+                        else:
+                            for img in remaining_images:
+                                st = stat_map.get(img)
+                                if st is not None:
+                                    _enqueue_probe("img", img, st)
+
+                prepared_folders.append({
+                    "folder": folder,
+                    "is_root": is_root,
+                    "stat_map": stat_map,
+                    "visible_files": visible_files,
+                    "video_records": video_records,
+                    "remaining_images": remaining_images,
+                    "skipped_covers": len(image_files) - len(remaining_images) if (enable_images and image_files) else 0,
+                    "cbz_files": cbz_files,
+                    "subtitle_files": subtitle_files,
+                })
+
+            # Pass 2: Parallel header probing for up to SYNC_PROBE_LIMIT uncached files
+            self._scan_progress["phase"] = "scanning"
+            sync_tasks = probe_tasks[:SYNC_PROBE_LIMIT]
+            bg_tasks = probe_tasks[SYNC_PROBE_LIMIT:]
+            if sync_tasks:
+                new_db_rows: list[tuple[str, int, int, str, int | None, int | None, float | None, str, str]] = []
+                probe_total = max(len(sync_tasks), total_items_est)
+                self._scan_progress["total"] = probe_total
+                probed_done = 0
+                with ThreadPoolExecutor(max_workers=6) as ex:
+                    futures = [ex.submit(self._probe_one_media, k, p, st) for k, p, st in sync_tasks]
+                    for fut in as_completed(futures):
+                        if self._scan_cancel_event.is_set():
+                            return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                        probed_done += 1
+                        if probed_done % 4 == 0 or probed_done == len(sync_tasks):
+                            self._scan_progress["done"] = probed_done
+                        try:
+                            key, info, row = fut.result()
+                            if row[3] == "video":
+                                self._video_info_cache[key] = info
+                            else:
+                                self._img_info_cache[key] = info
+                            new_db_rows.append(row)
+                        except OSError:
+                            continue
+                self.probe_db.upsert_many(new_db_rows)
+
+            if bg_tasks:
+                self._start_background_probe(bg_tasks, ws_key)
+
+            # Pass 3: Assemble API items from in-memory caches
+            self._scan_progress["total"] = total_items_est
+            done_count = 0
+
+            for pf in prepared_folders:
+                if self._scan_cancel_event.is_set():
+                    return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
+                folder: Path = pf["folder"]
+                is_root: bool = pf["is_root"]
+                stat_map = pf["stat_map"]
+                visible_files: list[Path] = pf["visible_files"]
+                video_records = pf["video_records"]
+                remaining_images: list[Path] = pf["remaining_images"]
+                cbz_files: list[Path] = pf["cbz_files"]
+                subtitle_files: list[Path] = pf["subtitle_files"]
+
                 # Discover font files in same folder or Fonts/ subfolder (only if folder has videos & subtitles)
                 folder_fonts: list[dict[str, str]] = []
-                if video_files and subtitle_files:
+                if video_records and subtitle_files:
                     font_candidates: list[Path] = [
                         p for p in visible_files if p.suffix.lower() in FONT_EXTS
                     ]
@@ -2043,68 +2607,31 @@ class LibraryStore:
                         except OSError:
                             continue
 
-                used_cover_paths: set[Path] = set()
-
-                for vf in video_files:
+                for vf, stat, rel_id, entry_meta, cover_path in video_records:
                     if self._scan_cancel_event.is_set():
                         return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
                     done_count += 1
-                    self._scan_progress["done"] = done_count
-                    stat = stat_map.get(vf)
-                    if stat is None:
-                        try:
-                            stat = vf.stat()
-                        except OSError:
-                            continue
+                    if done_count % 8 == 0 or done_count == total_items_est:
+                        self._scan_progress["done"] = done_count
 
-                    rel_id = self._rel_posix(video_root, vf)
                     file_date = datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d")
-                    cache_key = (str(vf), stat.st_mtime, stat.st_size)
+                    cache_key = (str(vf), stat.st_mtime_ns, stat.st_size)
                     cached_vinfo = self._video_info_cache.get(cache_key)
                     if cached_vinfo is None:
-                        cached_vinfo = extract_video_fast_info(vf, stat)
-                        self._video_info_cache[cache_key] = cached_vinfo
+                        # Fallback for items beyond SYNC_PROBE_LIMIT (will finish in background)
+                        ts = stat.st_mtime
+                        birth = getattr(stat, "st_birthtime", None)
+                        if isinstance(birth, (int, float)) and birth > 631152000:
+                            ts = min(ts, birth)
+                        cached_vinfo = (
+                            datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"),
+                            "file", None, None, None,
+                        )
                     recorded_at, recorded_source, mp4_dur, mp4_w, mp4_h = cached_vinfo
                     recorded_date = recorded_at[:10]
 
-                    entry_meta = self._resolve_entry_meta(
-                        videos_meta, fallback_index, rel_id, "video", vf.name, stat.st_size
-                    )
-
-                    cover_path: Path | None = None
-                    saved_cover = entry_meta.get("cover")
-                    if isinstance(saved_cover, str) and saved_cover:
-                        candidate = (video_root / saved_cover).resolve()
-                        if candidate.exists() and candidate.is_file():
-                            try:
-                                candidate.relative_to(video_root)
-                                cover_path = candidate
-                            except ValueError:
-                                cover_path = None
-
-                    if cover_path is None:
-                        if is_root:
-                            for img in image_files:
-                                if img.stem.lower() == vf.stem.lower():
-                                    cover_path = img
-                                    break
-                        else:
-                            if len(video_files) == 1:
-                                cover_path = self._pick_folder_cover(image_files, vf.stem)
-                            else:
-                                same_name = [
-                                    img for img in image_files if img.stem.lower() == vf.stem.lower()
-                                ]
-                                if same_name:
-                                    cover_path = same_name[0]
-                                elif len(image_files) == 1:
-                                    cover_path = image_files[0]
-
-                    if cover_path is not None:
-                        used_cover_paths.add(cover_path.resolve())
-
                     default_title = (
-                        folder.name if (not is_root and len(video_files) == 1) else vf.stem
+                        folder.name if (not is_root and len(video_records) == 1) else vf.stem
                     )
                     title = (
                         entry_meta.get("title")
@@ -2141,11 +2668,15 @@ class LibraryStore:
                             cover_rel = self._rel_posix(video_root, cover_path)
                             cover_url = self._media_url(ws_token, cover_rel, cov_st.st_mtime)
                             thumb_url = self._thumb_url(ws_token, cover_rel, cov_st.st_mtime)
+                            if len(warm_tasks) < 300 and cov_st.st_size > THUMB_SKIP_BYTES:
+                                warm_tasks.append(("img", cover_rel, cover_path, cov_st.st_mtime_ns, cov_st.st_size))
                         except OSError:
                             cover_url = None
                             thumb_url = None
                     elif HAS_VIDEO_THUMB_ENGINE:
                         thumb_url = self._video_thumb_url(ws_token, rel_id, stat.st_mtime, stat.st_size)
+                        if len(warm_tasks) < 300:
+                            warm_tasks.append(("video", rel_id, vf, stat.st_mtime_ns, stat.st_size))
 
                     matched_subs: list[dict[str, str]] = []
                     if subtitle_files:
@@ -2175,7 +2706,7 @@ class LibraryStore:
                             "default_title": default_title,
                             "filename": vf.name,
                             "folder": "" if is_root else self._rel_posix(video_root, folder),
-                            "video_url": self._media_url(ws_token, rel_id),
+                            "video_url": self._media_url(ws_token, rel_id, stat.st_mtime),
                             "cover_url": cover_url,
                             "thumb_url": thumb_url,
                             "has_cover": cover_url is not None,
@@ -2196,15 +2727,12 @@ class LibraryStore:
                         }
                     )
 
-                if enable_images and image_files:
-                    remaining_images = [
-                        img for img in image_files if img.resolve() not in used_cover_paths
-                    ]
-                    skipped_covers = len(image_files) - len(remaining_images)
-                    if skipped_covers > 0:
-                        done_count += skipped_covers
-                        self._scan_progress["done"] = done_count
-                    if not is_root and group_image_folders and remaining_images:
+                if pf["skipped_covers"] > 0:
+                    done_count += pf["skipped_covers"]
+                    self._scan_progress["done"] = done_count
+
+                if enable_images and remaining_images:
+                    if not is_root and group_image_folders:
                         rel_folder = self._rel_posix(video_root, folder)
                         comic_id = f"comic:{rel_folder}"
                         entry_meta = self._resolve_entry_meta(
@@ -2215,8 +2743,6 @@ class LibraryStore:
                         total_bytes = 0
                         latest_mtime = 0.0
                         for img in remaining_images:
-                            if self._scan_cancel_event.is_set():
-                                return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
                             done_count += 1
                             st = stat_map.get(img)
                             if st is None:
@@ -2232,6 +2758,7 @@ class LibraryStore:
                                 "name": img.name,
                                 "rel": rel_img,
                                 "url": self._media_url(ws_token, rel_img, st.st_mtime),
+                                "thumb_url": self._thumb_url(ws_token, rel_img, st.st_mtime),
                             })
                         self._scan_progress["done"] = done_count
 
@@ -2259,7 +2786,12 @@ class LibraryStore:
                                 cov_rel = self._rel_posix(video_root, cover_img_path)
                                 cover_url = self._media_url(ws_token, cov_rel, cov_st.st_mtime)
                                 thumb_url = self._thumb_url(ws_token, cov_rel, cov_st.st_mtime)
-                                cov_w, cov_h = self._get_image_dims_cached(cover_img_path, cov_st)
+                                cov_w, cov_h, _dt = self._img_info_cache.get(
+                                    (str(cover_img_path), cov_st.st_mtime_ns, cov_st.st_size),
+                                    (None, None, None),
+                                )
+                                if len(warm_tasks) < 300 and cov_st.st_size > THUMB_SKIP_BYTES:
+                                    warm_tasks.append(("img", cov_rel, cover_img_path, cov_st.st_mtime_ns, cov_st.st_size))
                             except OSError:
                                 cover_url = pages[0]["url"]
                                 thumb_url = pages[0]["url"]
@@ -2309,13 +2841,13 @@ class LibraryStore:
                                     "description": str(entry_meta.get("description", "")),
                                 }
                             )
-                    elif remaining_images:
+                    else:
                         rel_folder_str = "" if is_root else self._rel_posix(video_root, folder)
                         for img in remaining_images:
                             if self._scan_cancel_event.is_set():
                                 return {"ok": False, "cancelled": True, "error": "已停止載入資料夾"}
                             done_count += 1
-                            if done_count % 4 == 0 or done_count == total_items_est:
+                            if done_count % 16 == 0 or done_count == total_items_est:
                                 self._scan_progress["done"] = done_count
                             st = stat_map.get(img)
                             if st is None:
@@ -2331,7 +2863,12 @@ class LibraryStore:
                             file_date = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d")
                             img_url = self._media_url(ws_token, rel_img, st.st_mtime)
                             thumb_url = self._thumb_url(ws_token, rel_img, st.st_mtime)
-                            img_w, img_h, exif_dt = self._get_image_info_cached(img, st)
+                            if len(warm_tasks) < 300 and st.st_size > THUMB_SKIP_BYTES:
+                                warm_tasks.append(("img", rel_img, img, st.st_mtime_ns, st.st_size))
+
+                            img_w, img_h, exif_dt = self._img_info_cache.get(
+                                (str(img), st.st_mtime_ns, st.st_size), (None, None, None)
+                            )
                             if exif_dt:
                                 recorded_at = exif_dt
                                 recorded_date = exif_dt[:10]
@@ -2390,7 +2927,8 @@ class LibraryStore:
                 if enable_cbz and cbz_files:
                     for cbz_path in cbz_files:
                         done_count += 1
-                        self._scan_progress["done"] = done_count
+                        if done_count % 4 == 0 or done_count == total_items_est:
+                            self._scan_progress["done"] = done_count
                         st = stat_map.get(cbz_path)
                         if st is None:
                             try:
@@ -2411,6 +2949,7 @@ class LibraryStore:
                                 "name": posixpath.basename(inner),
                                 "rel": inner,
                                 "url": self._cbz_page_url(ws_token, rel_cbz, inner, st.st_mtime),
+                                "thumb_url": self._cbz_thumb_url(ws_token, rel_cbz, inner, st.st_mtime),
                             }
                             for inner in inner_pages
                         ]
@@ -2483,7 +3022,7 @@ class LibraryStore:
             }
 
         items.sort(key=lambda x: (x["date"], x["title"].lower()), reverse=True)
-        return {
+        result_payload = {
             "ok": True,
             "platform": sys.platform,
             "needs_workspace": False,
@@ -2496,6 +3035,10 @@ class LibraryStore:
             "tag_groups": ws_tag_groups,
             "videos": items,
         }
+        self._ws_snapshot_cache[ws_key] = (time.monotonic(), root_mtime_ns, settings_sig, result_payload)
+        if len(items) <= 2000 and warm_tasks:
+            self._start_bg_thumb_warmer(warm_tasks, ws_key)
+        return result_payload
 
     # ── Video Metadata Mutations ──
 
@@ -2542,6 +3085,7 @@ class LibraryStore:
                 pass
 
             self._save_metadata_unlocked(meta)
+            self.invalidate_workspace_cache(ws_key)
             return entry
 
     def cache_duration(
@@ -2583,6 +3127,7 @@ class LibraryStore:
             if changed:
                 self._meta_cache = meta
                 self._schedule_metadata_flush_unlocked()
+                self.invalidate_workspace_cache(ws_key)
 
     def save_cover(self, video_id: str, image_data: str) -> str:
         video_root = self._require_active_root()
@@ -2633,6 +3178,7 @@ class LibraryStore:
             entry = ws_bucket.setdefault(video_id, {})
             entry["cover"] = rel_cover
             self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
         return self._media_url(ws_token, rel_cover, target.stat().st_mtime)
 
@@ -2658,6 +3204,7 @@ class LibraryStore:
                 entry = ws_bucket.setdefault(comic_id, {})
                 entry["cover"] = cover_rel
                 self._save_metadata_unlocked(meta)
+            self.invalidate_workspace_cache(ws_key)
             return self._cbz_thumb_url(ws_token, rel_cbz, cover_rel, st.st_mtime)
 
         normalized = posixpath.normpath("/" + cover_rel).lstrip("/")
@@ -2675,6 +3222,7 @@ class LibraryStore:
             entry = ws_bucket.setdefault(comic_id, {})
             entry["cover"] = normalized
             self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
         return self._thumb_url(ws_token, normalized, target.stat().st_mtime)
 
@@ -2747,8 +3295,9 @@ class LibraryStore:
                         preserved[keep_key] = existing[keep_key]
             ws_bucket[item_id] = preserved
             self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
-        return {"ok": True, "id": item_id, "library": self.scan_library()}
+        return {"ok": True, "id": item_id, "library": self.scan_library(force_refresh=True)}
 
     def rename_item(self, item_id: str, new_stem_raw: str) -> dict[str, Any]:
         video_root, kind, old_rel, target = self._resolve_item_target(item_id)
@@ -2863,13 +3412,14 @@ class LibraryStore:
                 ws_bucket[new_id] = entry
 
             self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
         return {
             "ok": True,
             "old_id": item_id,
             "new_id": new_id,
             "new_filename": new_path.name,
-            "library": self.scan_library(),
+            "library": self.scan_library(force_refresh=True),
         }
 
     def trash_item(self, item_id: str) -> dict[str, Any]:
@@ -2891,6 +3441,7 @@ class LibraryStore:
                         if crel.startswith(old_prefix):
                             ws_bucket.pop(k, None)
                 self._save_metadata_unlocked(meta)
+        self.invalidate_workspace_cache(ws_key)
 
         return {
             "ok": True,
@@ -3002,7 +3553,9 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/library":
-            self._send_json(self.store.scan_library())
+            qs = urllib.parse.parse_qs(parsed.query)
+            force_refresh = qs.get("refresh", ["0"])[0] in ("1", "true", "yes")
+            self._send_json(self.store.scan_library(force_refresh=force_refresh))
             return
 
         if path == "/api/scan-progress":
@@ -3152,6 +3705,7 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime_type)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         self.end_headers()
         if not head_only:
@@ -3176,6 +3730,7 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime_type)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         self.end_headers()
         if not head_only:
@@ -3197,6 +3752,7 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         self.end_headers()
         if not head_only:
@@ -3237,10 +3793,14 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
                         if end_str:
                             end = min(file_size - 1, int(end_str))
                         elif is_video_stream and file_size > VIDEO_RANGE_CHUNK_STREAM:
-                            # Cap open-ended Range: bytes=start- so Keep-Alive sockets reuse cleanly
-                            # and seeking on huge HDD files never wastes gigabytes of read-ahead I/O.
-                            cap = VIDEO_RANGE_CHUNK_INITIAL if start == 0 else VIDEO_RANGE_CHUNK_STREAM
-                            end = min(file_size - 1, start + cap - 1)
+                            # Tail-aware moov=END optimization: deliver the full tail (<=32 MB)
+                            # in a single read; otherwise cap open-ended chunks so Keep-Alive reuses.
+                            remaining_tail = file_size - start
+                            if start > 0 and remaining_tail <= VIDEO_TAIL_FULL_THRESHOLD:
+                                end = file_size - 1
+                            else:
+                                cap = VIDEO_RANGE_CHUNK_INITIAL if start == 0 else VIDEO_RANGE_CHUNK_STREAM
+                                end = min(file_size - 1, start + cap - 1)
                     if start > end or start >= file_size:
                         self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                         self.send_header("Content-Range", f"bytes */{file_size}")
@@ -3261,7 +3821,8 @@ class ShrinkRequestHandler(BaseHTTPRequestHandler):
         if mime_type.startswith("image/"):
             self.send_header("Cache-Control", "public, max-age=3600")
         else:
-            self.send_header("Cache-Control", "no-cache")
+            # Allow browser RAM/disk Range cache so hover preview -> player open is instantaneous
+            self.send_header("Cache-Control", "private, max-age=3600")
         self.end_headers()
 
         if head_only:
@@ -3322,10 +3883,23 @@ def main() -> None:
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}"
 
+    # Dedicated sidecar port for thumbnails so Chrome gets 6 extra parallel sockets
+    thumb_server: ShrinkHTTPServer | None = None
+    thumb_port = find_free_port(actual_port + 1)
+    if thumb_port and thumb_port != actual_port:
+        try:
+            thumb_server = ShrinkHTTPServer(("127.0.0.1", thumb_port), ShrinkRequestHandler)
+            actual_thumb_port = thumb_server.server_address[1]
+            store.thumb_base_url = f"http://127.0.0.1:{actual_thumb_port}"
+            threading.Thread(target=thumb_server.serve_forever, daemon=True).start()
+        except OSError:
+            thumb_server = None
+            store.thumb_base_url = ""
+
     active_ws = store.get_active_root()
     engines: list[str] = []
     if HAS_PIL:
-        engines.append("PIL")
+        engines.append("PIL-Draft")
     elif HAS_SIPS:
         engines.append("sips")
     if HAS_CV2:
@@ -3337,6 +3911,8 @@ def main() -> None:
 
     print("=" * 56)
     print(f"  Shrink v{APP_VERSION} 已啟動：{url}")
+    if store.thumb_base_url:
+        print(f"  縮圖專用通道：{store.thumb_base_url}")
     print(f"  目前工作區　：{active_ws if active_ws else '尚未指定（請於網頁介面選擇資料夾）'}")
     print(f"  資料庫目錄　：{app_dir}")
     print(f"  縮圖快取區　：{store.thumb_cache_dir}")
@@ -3352,8 +3928,15 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\n已停止 Shrink。")
     finally:
+        store.flush_config()
         store.flush_metadata()
         server.server_close()
+        if thumb_server is not None:
+            try:
+                thumb_server.shutdown()
+                thumb_server.server_close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

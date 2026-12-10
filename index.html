@@ -3208,7 +3208,7 @@
       controller.abort();
     };
 
-    const showDelayTimer = immediate ? null : setTimeout(showOverlay, 160);
+    const showDelayTimer = immediate ? null : setTimeout(showOverlay, 180);
     if (immediate) showOverlay();
 
     const pollOnce = async () => {
@@ -3809,14 +3809,26 @@
     const allBtn = document.createElement('button');
     allBtn.className = `tree-item ${state.selectedFolder === null ? 'active' : ''}`;
     allBtn.innerHTML = `${getIcon('all', 14)}<span class="tree-label">${allLabel}</span><span class="tree-count">${state.videos.length}</span>`;
-    allBtn.onclick = () => { state.selectedFolder = null; renderFolderTree(); renderLibrary(); };
+    allBtn.onclick = () => {
+      state.selectedFolder = null;
+      const sc = document.querySelector('.scroll-canvas');
+      if (sc) sc.scrollTop = 0;
+      renderFolderTree();
+      renderLibrary();
+    };
     el.folderTree.appendChild(allBtn);
 
     if (tree.directCount > 0) {
       const rootBtn = document.createElement('button');
       rootBtn.className = `tree-item ${state.selectedFolder === '' ? 'active' : ''}`;
       rootBtn.innerHTML = `${getIcon('file', 14)}<span class="tree-label">${rootLabel}</span><span class="tree-count">${tree.directCount}</span>`;
-      rootBtn.onclick = () => { state.selectedFolder = ''; renderFolderTree(); renderLibrary(); };
+      rootBtn.onclick = () => {
+        state.selectedFolder = '';
+        const sc = document.querySelector('.scroll-canvas');
+        if (sc) sc.scrollTop = 0;
+        renderFolderTree();
+        renderLibrary();
+      };
       el.folderTree.appendChild(rootBtn);
     }
 
@@ -3841,6 +3853,8 @@
             return;
           }
           state.selectedFolder = child.path;
+          const sc = document.querySelector('.scroll-canvas');
+          if (sc) sc.scrollTop = 0;
           renderFolderTree();
           renderLibrary();
         };
@@ -4036,7 +4050,7 @@
       img.alt = v.title;
       img.loading = 'lazy';
       img.decoding = 'async';
-      const isThumbUrl = displayCover.startsWith('/thumb/') || displayCover.startsWith('/cbz-thumb/') || displayCover.startsWith('/video-thumb/');
+      const isThumbUrl = displayCover.includes('/thumb/') || displayCover.includes('/cbz-thumb/') || displayCover.includes('/video-thumb/');
       img.onerror = () => {
         if (isVideo && img.parentNode === thumb) {
           const ph = document.createElement('div');
@@ -4165,8 +4179,25 @@
     return card;
   }
 
+  let gridScrollObserver = null;
+  let libraryRenderToken = 0;
+
+  function updateSingleCardInDom(item) {
+    if (!item || state.groupBy !== 'none') return false;
+    const oldCard = el.libraryRoot.querySelector(`.card[data-id="${CSS.escape(item.id)}"]`);
+    if (!oldCard) return false;
+    const newCard = createCardElement(item);
+    oldCard.replaceWith(newCard);
+    return true;
+  }
+
   function renderLibrary() {
     previewEngine.stop();
+    if (gridScrollObserver) {
+      gridScrollObserver.disconnect();
+      gridScrollObserver = null;
+    }
+    const myRenderToken = ++libraryRenderToken;
     const list = getFilteredVideos();
     el.videoCountBadge.textContent = `${state.videos.length}`;
 
@@ -4218,13 +4249,52 @@
       return;
     }
 
+    const scrollRoot = document.querySelector('.scroll-canvas');
+    const INITIAL_BATCH = 72;
+    const MORE_BATCH = 96;
+
+    const attachProgressiveObserver = (appendMoreFn) => {
+      const sentinel = document.createElement('div');
+      sentinel.className = 'grid-load-sentinel';
+      sentinel.style.height = '1px';
+      el.libraryRoot.appendChild(sentinel);
+
+      gridScrollObserver = new IntersectionObserver(entries => {
+        if (myRenderToken !== libraryRenderToken) {
+          gridScrollObserver?.disconnect();
+          return;
+        }
+        if (!entries.some(e => e.isIntersecting)) return;
+        const hasMore = appendMoreFn();
+        if (!hasMore) {
+          sentinel.remove();
+          gridScrollObserver?.disconnect();
+          gridScrollObserver = null;
+        }
+      }, { root: scrollRoot || null, rootMargin: '1200px 0px' });
+      gridScrollObserver.observe(sentinel);
+    };
+
     if (state.groupBy === 'none') {
       const container = document.createElement('div');
       container.className = `video-container view-${state.viewMode}`;
-      const frag = document.createDocumentFragment();
-      for (const v of list) frag.appendChild(createCardElement(v));
-      container.appendChild(frag);
+      let cursor = 0;
+
+      const appendFlatBatch = (count) => {
+        const end = Math.min(list.length, cursor + count);
+        if (end <= cursor) return false;
+        const frag = document.createDocumentFragment();
+        for (let i = cursor; i < end; i++) frag.appendChild(createCardElement(list[i]));
+        container.appendChild(frag);
+        cursor = end;
+        return cursor < list.length;
+      };
+
+      const hasMore = appendFlatBatch(INITIAL_BATCH);
       el.libraryRoot.appendChild(container);
+      if (hasMore) {
+        attachProgressiveObserver(() => appendFlatBatch(MORE_BATCH));
+      }
       return;
     }
 
@@ -4250,21 +4320,54 @@
       }
     }
 
-    const frag = document.createDocumentFragment();
-    for (const [groupName, items] of groups.entries()) {
-      const section = document.createElement('section');
-      section.className = 'group-section';
-      const header = document.createElement('div');
-      header.className = 'group-header';
-      header.innerHTML = `<h2 class="group-title">${escapeHtml(groupName)}</h2><span class="group-count">${items.length}</span>`;
-      const container = document.createElement('div');
-      container.className = `video-container view-${state.viewMode}`;
-      for (const v of items) container.appendChild(createCardElement(v));
-      section.appendChild(header);
-      section.appendChild(container);
-      frag.appendChild(section);
+    const groupEntries = [...groups.entries()];
+    let gIdx = 0;
+    let itemIdxInGroup = 0;
+    let activeSectionContainer = null;
+
+    const appendGroupBatch = (budget) => {
+      let remaining = budget;
+      const frag = document.createDocumentFragment();
+      while (gIdx < groupEntries.length && remaining > 0) {
+        const [groupName, items] = groupEntries[gIdx];
+        if (!activeSectionContainer) {
+          const section = document.createElement('section');
+          section.className = 'group-section';
+          const header = document.createElement('div');
+          header.className = 'group-header';
+          header.innerHTML = `<h2 class="group-title">${escapeHtml(groupName)}</h2><span class="group-count">${items.length}</span>`;
+          activeSectionContainer = document.createElement('div');
+          activeSectionContainer.className = `video-container view-${state.viewMode}`;
+          section.appendChild(header);
+          section.appendChild(activeSectionContainer);
+          frag.appendChild(section);
+        }
+        const takeEnd = Math.min(items.length, itemIdxInGroup + remaining);
+        const subFrag = document.createDocumentFragment();
+        for (let k = itemIdxInGroup; k < takeEnd; k++) {
+          subFrag.appendChild(createCardElement(items[k]));
+        }
+        activeSectionContainer.appendChild(subFrag);
+        remaining -= (takeEnd - itemIdxInGroup);
+        itemIdxInGroup = takeEnd;
+        if (itemIdxInGroup >= items.length) {
+          gIdx++;
+          itemIdxInGroup = 0;
+          activeSectionContainer = null;
+        }
+      }
+      if (frag.childNodes.length > 0) {
+        const sentinel = el.libraryRoot.querySelector('.grid-load-sentinel');
+        if (sentinel) el.libraryRoot.insertBefore(frag, sentinel);
+        else el.libraryRoot.appendChild(frag);
+      }
+      return gIdx < groupEntries.length;
+    };
+
+    const hasMoreGroups = appendGroupBatch(90);
+    if (hasMoreGroups) {
+      attachProgressiveObserver(() => appendGroupBatch(MORE_BATCH));
     }
-    el.libraryRoot.appendChild(frag);
   }
 
   // ── Workspace Management ──
@@ -4325,7 +4428,7 @@
     if (!clean) return;
     const folderLabel = clean.split(/[\\/]/).filter(Boolean).pop() || clean;
     try {
-      const data = await withScanProgress(`正在載入：${folderLabel}`, true, async (signal) => {
+      const data = await withScanProgress(`正在載入：${folderLabel}`, false, async (signal) => {
         const res = await fetch('/api/workspace/select', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -4348,6 +4451,8 @@
       state.selectedTags.clear();
       state.selectedYear = 'all';
       el.wsPathInput.value = '';
+      const sc = document.querySelector('.scroll-canvas');
+      if (sc) sc.scrollTop = 0;
 
       renderWorkspaceDock();
       renderFolderTree();
@@ -4368,6 +4473,8 @@
 
   async function pickNativeFolder() {
     el.btnNativePick.disabled = true;
+    const origHtml = el.btnNativePick.innerHTML;
+    el.btnNativePick.textContent = '正在開啟資料夾視窗...';
     try {
       const res = await fetch('/api/workspace/pick', { method: 'POST' });
       const data = await res.json();
@@ -4376,6 +4483,7 @@
     } catch {
       showToast('無法開啟系統資料夾視窗，請直接貼上路徑');
     } finally {
+      el.btnNativePick.innerHTML = origHtml;
       el.btnNativePick.disabled = false;
     }
   }
@@ -4752,7 +4860,7 @@
         renderPlayerInfo(v);
       }
       renderTagBar();
-      renderLibrary();
+      if (!v || !updateSingleCardInDom(v)) renderLibrary();
       showToast('已儲存至 metadata.json');
     } catch (err) {
       showToast(`儲存失敗：${err.message}`);
@@ -4933,9 +5041,21 @@
     el.readerSpread.classList.toggle('is-double', isDouble);
     el.readerSpread.innerHTML = '';
 
+    const attachBlurUp = (imgEl, pageObj) => {
+      if (!pageObj || !pageObj.thumb_url) return;
+      imgEl.style.backgroundImage = `url("${pageObj.thumb_url}")`;
+      imgEl.style.backgroundSize = 'contain';
+      imgEl.style.backgroundRepeat = 'no-repeat';
+      imgEl.style.backgroundPosition = 'center';
+      imgEl.addEventListener('load', () => {
+        imgEl.style.backgroundImage = '';
+      }, { once: true });
+    };
+
     const p1 = pages[state.readerIndex];
     const img1 = document.createElement('img');
     img1.className = 'reader-page-img';
+    attachBlurUp(img1, p1);
     img1.src = p1.url;
     img1.alt = p1.name || '';
     el.readerSpread.appendChild(img1);
@@ -4944,6 +5064,7 @@
       const p2 = pages[state.readerIndex + 1];
       const img2 = document.createElement('img');
       img2.className = 'reader-page-img';
+      attachBlurUp(img2, p2);
       img2.src = p2.url;
       img2.alt = p2.name || '';
       el.readerSpread.appendChild(img2);
@@ -5018,6 +5139,7 @@
         name: p.filename,
         rel: p.id.replace(/^photo:/, ''),
         url: p.image_url || p.cover_url,
+        thumb_url: p.thumb_url,
         photoItemId: p.id,
       }));
       const foundIdx = filteredPhotos.findIndex(p => p.id === item.id);
@@ -5142,7 +5264,7 @@
         el.readerMetaSummary.textContent = formatCardMeta(item, true);
       }
       renderTagBar();
-      renderLibrary();
+      if (!item || !updateSingleCardInDom(item)) renderLibrary();
       showToast('已儲存至 metadata.json');
     } catch (err) {
       showToast(`儲存失敗：${err.message}`);
@@ -5652,10 +5774,10 @@
     });
   }
 
-  async function bootApp(showImmediate = false) {
+  async function bootApp(showImmediate = false, forceRefresh = false) {
     try {
       const data = await withScanProgress('正在掃描資料夾...', showImmediate, async (signal) => {
-        const res = await fetch('/api/library', { signal });
+        const res = await fetch(forceRefresh ? '/api/library?refresh=1' : '/api/library', { signal });
         return await res.json();
       });
       syncLibraryData(data);
@@ -5698,7 +5820,7 @@
   async function updateWorkspaceToggle(key, nextVal, checkboxEl, onMsg, offMsg) {
     if (!state.activeWorkspace) return;
     try {
-      const data = await withScanProgress(`正在更新：${state.activeWorkspace.name}`, true, async (signal) => {
+      const data = await withScanProgress(`正在更新：${state.activeWorkspace.name}`, false, async (signal) => {
         const res = await fetch('/api/workspace/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5879,7 +6001,7 @@
   el.newTagGroupInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doAddTagGroup(); } });
 
   el.brandReset.onclick = resetFilters;
-  el.btnRescanSide.onclick = async () => { await bootApp(true); showToast('已重新掃描資料夾'); };
+  el.btnRescanSide.onclick = async () => { await bootApp(true, true); showToast('已重新掃描資料夾'); };
 
   el.btnOpenWorkspaceModal.onclick = () => openWorkspaceModal(false);
   el.btnCloseWsModal.onclick = closeWorkspaceModal;
@@ -5897,12 +6019,15 @@
   el.sortBySelect.onchange = e => { state.sortBy = e.target.value; localStorage.setItem('shrink_sort', state.sortBy); renderLibrary(); };
   updateHeaderFilterBadges();
 
+  let searchDebounceTimer = null;
   el.searchInput.oninput = e => {
     state.searchQuery = e.target.value;
     el.searchClear.classList.toggle('show', state.searchQuery.length > 0);
-    renderLibrary();
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(renderLibrary, 80);
   };
   el.searchClear.onclick = () => {
+    clearTimeout(searchDebounceTimer);
     state.searchQuery = '';
     el.searchInput.value = '';
     el.searchClear.classList.remove('show');
