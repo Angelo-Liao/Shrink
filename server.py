@@ -19,6 +19,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -50,10 +51,12 @@ except Exception:
 
 APP_VERSION = "0.9.0"
 HAS_SIPS = sys.platform == "darwin" and shutil.which("sips") is not None
+QLMANAGE_BIN = shutil.which("qlmanage") if sys.platform == "darwin" else None
 FFMPEG_BIN = shutil.which("ffmpeg")
 HAS_WIN_SHELL_THUMB = sys.platform == "win32"
+HAS_MAC_QL_THUMB = (QLMANAGE_BIN is not None) and (HAS_PIL or HAS_SIPS)
 HAS_IMAGE_THUMB_ENGINE = HAS_PIL or HAS_SIPS or HAS_WIN_SHELL_THUMB
-HAS_VIDEO_THUMB_ENGINE = HAS_CV2 or (FFMPEG_BIN is not None) or HAS_WIN_SHELL_THUMB
+HAS_VIDEO_THUMB_ENGINE = HAS_CV2 or (FFMPEG_BIN is not None) or HAS_WIN_SHELL_THUMB or HAS_MAC_QL_THUMB
 THUMB_MAX_DIM = 560
 THUMB_SKIP_BYTES = 120_000  # Files <= 120 KB are already tiny; serve directly
 SYNC_PROBE_LIMIT = 120      # Bound initial blocking header probes; stream rest in background
@@ -823,6 +826,62 @@ def _win_shell_thumb_jpeg(path: Path, max_dim: int = THUMB_MAX_DIM, quality: int
         return None
 
 
+def _mac_ql_thumb_jpeg(path: Path, max_dim: int = THUMB_MAX_DIM, quality: int = 78) -> bytes | None:
+    """Extract a video thumbnail via macOS built-in QuickLook (qlmanage) and encode as JPEG."""
+    if not HAS_MAC_QL_THUMB or not QLMANAGE_BIN:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="shrink_ql_") as tmp_dir:
+            proc = subprocess.run(
+                [QLMANAGE_BIN, "-t", "-s", str(max_dim), "-o", tmp_dir, str(path)],
+                capture_output=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                return None
+            tmp_root = Path(tmp_dir)
+            png_path = tmp_root / f"{path.name}.png"
+            if not png_path.exists():
+                candidates = list(tmp_root.glob("*.png"))
+                if not candidates:
+                    return None
+                png_path = candidates[0]
+            if png_path.stat().st_size <= 256:
+                return None
+            if HAS_PIL and _PILImage is not None:
+                try:
+                    with _PILImage.open(png_path) as im:
+                        if im.mode != "RGB":
+                            im = im.convert("RGB")
+                        im.thumbnail((max_dim, max_dim))
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=quality, optimize=True)
+                        data = buf.getvalue()
+                        if len(data) > 256:
+                            return data
+                except Exception:
+                    pass
+            if HAS_SIPS:
+                jpg_path = tmp_root / "thumb.jpg"
+                sips_proc = subprocess.run(
+                    [
+                        "/usr/bin/sips",
+                        "-Z", str(max_dim),
+                        "-s", "format", "jpeg",
+                        "-s", "formatOptions", str(quality),
+                        str(png_path),
+                        "--out", str(jpg_path),
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                )
+                if sips_proc.returncode == 0 and jpg_path.exists() and jpg_path.stat().st_size > 256:
+                    return jpg_path.read_bytes()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None
+
+
 def _make_video_thumb_bytes(path: Path, max_dim: int = THUMB_MAX_DIM, quality: int = 78) -> bytes | None:
     """Extract a crisp representative JPEG cover frame from a video file."""
     # Priority 1: OpenCV FFmpeg (fast 1-frame keyframe decode, skips black intros)
@@ -893,9 +952,11 @@ def _make_video_thumb_bytes(path: Path, max_dim: int = THUMB_MAX_DIM, quality: i
         except (OSError, subprocess.TimeoutExpired):
             pass
 
-    # Priority 3: Windows native Shell thumbnailer
+    # Priority 3: OS native thumbnailer (Windows Shell / macOS QuickLook)
     if HAS_WIN_SHELL_THUMB:
         return _win_shell_thumb_jpeg(path, max_dim=max_dim, quality=quality)
+    if HAS_MAC_QL_THUMB:
+        return _mac_ql_thumb_jpeg(path, max_dim=max_dim, quality=quality)
 
     return None
 
@@ -3908,6 +3969,8 @@ def main() -> None:
         engines.append("ffmpeg")
     elif HAS_WIN_SHELL_THUMB:
         engines.append("WinShell")
+    elif HAS_MAC_QL_THUMB:
+        engines.append("macOS-QuickLook")
 
     print("=" * 56)
     print(f"  Shrink v{APP_VERSION} 已啟動：{url}")

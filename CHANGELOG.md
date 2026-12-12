@@ -2,7 +2,10 @@
 
 本檔案記錄 Shrink 的所有重要版本更新與設計決策，方便自己、同事或其他 AI 工具追蹤專案演進。
 
-## [Unreleased] - 2026-12-11
+## [Unreleased] - 2026-12-12
+
+### macOS 影片封面縮圖修復
+- **新增 macOS 原生 QuickLook 影片封面引擎（`qlmanage` + `sips`／`PIL`）**：補齊 macOS 在未安裝 OpenCV / FFmpeg 時的 `/video-thumb/` 後端抽幀支援，透過系統內建 `qlmanage -t` 擷取影片縮圖並轉為輕量 JPEG 快取於 `.thumb_cache/`，修正 `.MOV` 等影片卡片只顯示佔位字樣的問題（零外部套件相依）。
 
 ### Windows 載入與操作體驗 10 倍全面加速
 - **本機 SSD SQLite 持久化探測快取（`probe_cache.sqlite3`）＋平行掃描**：在 Windows `%LOCALAPPDATA%\Shrink`（macOS 外接執行為 `~/Library/Caches/Shrink`）建立 SQLite WAL 快取資料庫，永久記住掃描過的影片片長、解析度、拍攝時間與照片 EXIF／尺寸；掃描改為多執行緒平行走訪 `scandir` 與 6 執行緒平行解析檔頭，並將首次同步探測上限設為 120 筆（其餘自動移往背景寫入不卡畫面），同時消除多餘的系統 `Path.resolve()` 呼叫，重啟程式後開啟工作區只需 **23–65 毫秒**。

@@ -116,7 +116,7 @@ Shrink/
 | `POST` | `/api/item/trash` | 安全移至系統垃圾桶／資源回收筒 `{ id }`（macOS Finder / Windows 原生 `SHFileOperationW` `FOF_ALLOWUNDO`，絕不永久刪除；前端樂觀移除不重掃） |
 | `GET/HEAD` | `/media/<rel_path>` | 串流原始影片、原圖與字型檔；**支援 HTTP `Range` (`206`)**、路徑穿越防護與 macOS NFC/NFD 容錯 |
 | `GET/HEAD` | `/thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 輕量圖片縮圖（`immutable` 長效快取；支援 `PIL` / `sips` / WinShell） |
-| `GET/HEAD` | `/video-thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 影片封面抽幀縮圖（~20KB JPEG，自動跳過全黑片頭；支援 `cv2` / `ffmpeg` / WinShell） |
+| `GET/HEAD` | `/video-thumb/<rel_path>` | 回傳本機 SSD 快取的 560px 影片封面抽幀縮圖（~20–40KB JPEG，自動跳過全黑片頭；支援 `cv2` / `ffmpeg` / WinShell / macOS QuickLook `qlmanage`） |
 | `GET/HEAD` | `/cbz/<rel_cbz>?p=<inner>` | 免解壓直接串流 `.cbz` 內原始頁面圖片 |
 | `GET/HEAD` | `/cbz-thumb/<rel_cbz>?p=<inner>` | 回傳 `.cbz` 單頁的本機快取縮圖 |
 | `GET` | `/subtitle/<rel_path>` | 解析 `.ass` / `.ssa` / `.srt` / `.vtt`（支援 UTF-8/UTF-16/Big5/GB18030）並回傳結構化樣式與字幕時間軸 |
